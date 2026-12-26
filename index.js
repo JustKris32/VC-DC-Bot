@@ -27,11 +27,11 @@ const commands = [
     .setDescription('Set the AFK voice channel and join it')
     .addChannelOption(o => o.setName('channel').setDescription('Voice channel')
       .addChannelTypes(ChannelType.GuildVoice).setRequired(true))
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+    .setDefaultMemberPermissions(process.env.OWNER_ID ? null : 0n),
   new SlashCommandBuilder()
     .setName('leave')
     .setDescription('Leave voice and stop rejoining')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+    .setDefaultMemberPermissions(process.env.OWNER_ID ? null : 0n),
 ].map(c => c.toJSON());
 
 const busy = new Set();
@@ -101,6 +101,12 @@ client.on(Events.GuildCreate, g => g.commands.set(commands).catch(console.error)
 
 client.on(Events.InteractionCreate, async i => {
   if (!i.isChatInputCommand() || !i.inGuild()) return;
+
+  // Only the owner: OWNER_ID if set, otherwise the server owner
+  const ownerId = process.env.OWNER_ID || i.guild.ownerId;
+  if (i.user.id !== ownerId) {
+    return i.reply({ content: 'Only the owner can use this bot.', flags: MessageFlags.Ephemeral });
+  }
   await i.deferReply({ flags: MessageFlags.Ephemeral });
 
   if (i.commandName === 'join') {
