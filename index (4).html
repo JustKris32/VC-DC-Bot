@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AFK Bot</title>
+<style>
+  body { font: 16px system-ui, sans-serif; background: #1e1f22; color: #f2f3f5; max-width: 440px; margin: auto; padding: 20px; }
+  .card { background: #2b2d31; border-radius: 12px; padding: 16px; margin-top: 16px; }
+  input, pre { width: 100%; box-sizing: border-box; }
+  input { font: inherit; border: 0; border-radius: 8px; padding: 12px; margin-top: 10px; background: #1e1f22; color: inherit; }
+  pre { white-space: pre-wrap; font-size: 12px; }
+  select, button { width: 100%; box-sizing: border-box; font: inherit; border: 0; border-radius: 8px; padding: 12px; margin-top: 10px; }
+  select { background: #1e1f22; color: inherit; }
+  button { background: #5865f2; color: #fff; cursor: pointer; }
+  button.leave { background: #da373c; }
+  p { margin: 6px 0 0; color: #b5bac1; }
+</style>
+</head>
+<body>
+<h1>AFK Bot</h1>
+<p id="msg">Loading...</p>
+<div class="card">
+  <strong>Bot status</strong>
+  <input id="text" maxlength="128" placeholder="AFK in Lounge">
+  <button id="set">Save status</button>
+</div>
+<div id="list"></div>
+<div class="card"><strong>Recent logs</strong><pre id="logs"></pre></div>
+<script>
+const list = document.getElementById('list');
+const msg = document.getElementById('msg');
+const chosen = {}; // dropdown picks not yet applied
+let last = '';
+
+function el(tag, text, parent) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  parent.appendChild(e);
+  return e;
+}
+
+function render(data) {
+  msg.textContent = data.online ? 'Bot is online' : 'Bot is offline, check the logs';
+  const input = document.getElementById('text');
+  if (document.activeElement !== input && !input.dataset.edited) input.value = data.botStatus;
+  document.getElementById('logs').textContent = data.logs.slice().reverse().join('\n');
+  for (const g of data.guilds) g.minutes = g.since && Math.floor((Date.now() - g.since) / 60000);
+  const next = JSON.stringify(data.guilds);
+  if (next === last) return;
+  last = next;
+  list.replaceChildren();
+  for (const g of data.guilds) {
+    const card = el('div', '', list);
+    card.className = 'card';
+    el('strong', g.name, card);
+    const now = g.channels.find(c => c.id === g.current);
+    const up = g.since ? ' (' + Math.floor(g.minutes / 60) + 'h ' + (g.minutes % 60) + 'm)' : '';
+    el('p', now ? 'In: ' + now.name + up : 'Not in voice', card);
+    const select = el('select', '', card);
+    for (const c of g.channels) el('option', c.name, select).value = c.id;
+    const pick = chosen[g.id] || g.saved;
+    if (pick) select.value = pick;
+    select.onchange = () => chosen[g.id] = select.value;
+    el('button', 'Join', card).onclick = () => act('join', g.id, select.value);
+    const leave = el('button', 'Leave', card);
+    leave.className = 'leave';
+    leave.onclick = () => act('leave', g.id);
+  }
+}
+
+async function request(url, options) {
+  const res = await fetch(url, options);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  render(data);
+}
+
+async function act(action, guildId, channelId) {
+  msg.textContent = 'Working...';
+  try {
+    await request('/api/' + action, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(action === 'botstatus' ? { text: channelId } : { guildId, channelId }),
+    });
+  } catch (e) { msg.textContent = e.message; }
+}
+
+const input = document.getElementById('text');
+input.oninput = () => input.dataset.edited = '1';
+document.getElementById('set').onclick = async () => {
+  await act('botstatus', null, input.value);
+  delete input.dataset.edited;
+};
+
+const refresh = () => request('/api/status').catch(() => msg.textContent = 'Cannot reach the bot');
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>
