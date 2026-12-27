@@ -5,67 +5,142 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AFK Bot</title>
 <style>
-  body { font: 16px system-ui, sans-serif; background: #1e1f22; color: #f2f3f5; max-width: 440px; margin: auto; padding: 20px; }
-  .card { background: #2b2d31; border-radius: 12px; padding: 16px; margin-top: 16px; }
-  input, pre { width: 100%; box-sizing: border-box; }
-  input { font: inherit; border: 0; border-radius: 8px; padding: 12px; margin-top: 10px; background: #1e1f22; color: inherit; }
-  pre { white-space: pre-wrap; font-size: 12px; }
-  select, button { width: 100%; box-sizing: border-box; font: inherit; border: 0; border-radius: 8px; padding: 12px; margin-top: 10px; }
-  select { background: #1e1f22; color: inherit; }
-  button { background: #5865f2; color: #fff; cursor: pointer; }
-  button.leave { background: #da373c; }
-  p { margin: 6px 0 0; color: #b5bac1; }
+  * { box-sizing: border-box; }
+  body { font: 15px system-ui, sans-serif; background: #111214; color: #f2f3f5; max-width: 480px; margin: auto; padding: 16px 16px 70px; }
+  h1 { font-size: 22px; margin: 4px 0; }
+  .card { background: #232428; border-radius: 14px; padding: 16px; margin-top: 14px; }
+  h2 { font-size: 16px; margin: 0; }
+  label { display: block; margin-top: 12px; color: #b5bac1; font-size: 13px; }
+  input, select, textarea, button { width: 100%; font: inherit; border: 0; border-radius: 8px; padding: 11px; margin-top: 6px; }
+  input, select, textarea { background: #111214; color: inherit; color-scheme: dark; }
+  textarea { resize: vertical; }
+  button { background: #5865f2; color: #fff; cursor: pointer; margin-top: 10px; }
+  button.red { background: #c73338; }
+  button.gray { background: #4e5058; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; min-width: 0; }
+  .muted { color: #b5bac1; margin: 6px 0 0; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #80848e; margin-right: 6px; }
+  .dot.on { background: #23a55a; }
+  summary { cursor: pointer; font-weight: 600; margin-top: 14px; }
+  pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 260px; overflow: auto; }
+  #toast { position: fixed; left: 16px; right: 16px; bottom: 16px; max-width: 448px; margin: auto; background: #5865f2; padding: 12px; border-radius: 10px; }
 </style>
 </head>
 <body>
 <h1>AFK Bot</h1>
-<p id="msg">Loading...</p>
-<div class="card">
-  <strong>Bot status</strong>
-  <input id="text" maxlength="128" placeholder="AFK in Lounge">
-  <button id="set">Save status</button>
-</div>
-<div id="list"></div>
-<div class="card"><strong>Recent logs</strong><pre id="logs"></pre></div>
-<script>
-const list = document.getElementById('list');
-const msg = document.getElementById('msg');
-const chosen = {}; // dropdown picks not yet applied
-let last = '';
+<p class="muted"><span id="dot" class="dot"></span><span id="top">Loading...</span></p>
 
-function el(tag, text, parent) {
-  const e = document.createElement(tag);
-  if (text) e.textContent = text;
-  parent.appendChild(e);
+<div class="card">
+  <h2>Bot profile</h2>
+  <label>Custom status <input id="statusText" maxlength="128" placeholder="AFK in Lounge"></label>
+  <label>Presence
+    <select id="presence"><option value="online">Online</option><option value="idle">Idle</option><option value="dnd">Do not disturb</option></select>
+  </label>
+  <button id="saveProfile">Save profile</button>
+</div>
+
+<div id="servers"></div>
+
+<div class="card"><h2>Recent logs</h2><pre id="logs"></pre></div>
+<div id="toast" role="status" hidden></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const cards = new Map();
+let toastTimer;
+
+function el(tag, props, ...children) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
   return e;
 }
+const field = (name, input) => el('label', {}, name, input);
 
-function render(data) {
-  msg.textContent = data.online ? 'Bot is online' : 'Bot is offline, check the logs';
-  const input = document.getElementById('text');
-  if (document.activeElement !== input && !input.dataset.edited) input.value = data.botStatus;
-  document.getElementById('logs').textContent = data.logs.slice().reverse().join('\n');
-  for (const g of data.guilds) g.minutes = g.since && Math.floor((Date.now() - g.since) / 60000);
-  const next = JSON.stringify(data.guilds);
-  if (next === last) return;
-  last = next;
-  list.replaceChildren();
-  for (const g of data.guilds) {
-    const card = el('div', '', list);
-    card.className = 'card';
-    el('strong', g.name, card);
-    const now = g.channels.find(c => c.id === g.current);
-    const up = g.since ? ' (' + Math.floor(g.minutes / 60) + 'h ' + (g.minutes % 60) + 'm)' : '';
-    el('p', now ? 'In: ' + now.name + up : 'Not in voice', card);
-    const select = el('select', '', card);
-    for (const c of g.channels) el('option', c.name, select).value = c.id;
-    const pick = chosen[g.id] || g.saved;
-    if (pick) select.value = pick;
-    select.onchange = () => chosen[g.id] = select.value;
-    el('button', 'Join', card).onclick = () => act('join', g.id, select.value);
-    const leave = el('button', 'Leave', card);
-    leave.className = 'leave';
-    leave.onclick = () => act('leave', g.id);
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').hidden = true, 3000);
+}
+
+// Fill a dropdown or input, unless the user is changing it
+function fill(input, value, channels, empty) {
+  if (input.dataset.edited || document.activeElement === input) return;
+  if (channels) {
+    input.replaceChildren(...(empty ? [new Option(empty, '')] : []),
+      ...channels.map(c => new Option(c.name, c.id)));
+    if (!value && !empty) return;
+  }
+  input.value = value;
+}
+
+const edited = input => { input.oninput = () => input.dataset.edited = '1'; return input; };
+const clean = (...inputs) => inputs.forEach(i => delete i.dataset.edited);
+
+function makeCard(id) {
+  const f = {
+    title: el('h2'), info: el('p', { className: 'muted' }),
+    voice: edited(el('select')), alerts: edited(el('select')), reminder: edited(el('select')),
+    reminderText: edited(el('textarea', { rows: 3, maxLength: 2000 })),
+    every: edited(el('select')), joinAt: edited(el('input', { type: 'time' })),
+    leaveAt: edited(el('input', { type: 'time' })),
+    sayTo: edited(el('select')), sayText: el('textarea', { rows: 2, maxLength: 2000, placeholder: 'Type a message' }),
+  };
+  for (const n of [1, 2, 3, 6, 12]) f.every.add(new Option(n === 1 ? 'Every hour' : `Every ${n} hours`, n));
+  const button = (text, className, run) => el('button', { textContent: text, className, onclick: run });
+  const settingKeys = ['alerts', 'reminder', 'reminderText', 'every', 'joinAt', 'leaveAt'];
+  const saveSettings = async () => {
+    const changes = Object.fromEntries(settingKeys.map(k => [k, f[k].value]));
+    const inputs = settingKeys.map(k => f[k]);
+    if (await act('settings', { guildId: id, changes }, 'Settings saved')) { clean(...inputs); refresh(); }
+  };
+  f.root = el('div', { className: 'card' }, f.title, f.info,
+    field('Voice channel', f.voice),
+    el('div', { className: 'row' },
+      button('Join', '', async () => { if (await act('join', { guildId: id, channelId: f.voice.value }, 'Joined')) clean(f.voice); }),
+      button('Rejoin', 'gray', () => act('rejoin', { guildId: id }, 'Reconnected')),
+      button('Leave', 'red', () => act('leave', { guildId: id }, 'Left'))),
+    el('details', {}, el('summary', { textContent: 'Reminder, alerts and schedule' }),
+      field('Reminder channel', f.reminder),
+      field('Reminder message', f.reminderText),
+      field('How often', f.every),
+      field('Disconnect alerts channel', f.alerts),
+      el('div', { className: 'row' }, field('Daily join', f.joinAt), field('Daily leave', f.leaveAt)),
+      button('Save settings', '', saveSettings),
+      button('Send reminder now', 'gray', () => act('remindnow', { guildId: id }, 'Reminder sent'))),
+    el('details', {}, el('summary', { textContent: 'Send a message' }),
+      field('Channel', f.sayTo),
+      field('Message', f.sayText),
+      button('Send', '', async () => {
+        if (await act('say', { guildId: id, channelId: f.sayTo.value, text: f.sayText.value }, 'Sent')) f.sayText.value = '';
+      })));
+  $('servers').append(f.root);
+  cards.set(id, f);
+  return f;
+}
+
+function render(d) {
+  $('dot').className = 'dot' + (d.online ? ' on' : '');
+  $('top').textContent = d.online
+    ? `Online · ping ${d.ping ?? '?'} ms · running ${Math.floor(d.uptime / 60)}h ${d.uptime % 60}m · ${d.timezone}`
+    : 'Offline, check the logs';
+  fill($('statusText'), d.botStatus);
+  fill($('presence'), d.presence);
+  $('logs').textContent = d.logs.slice().reverse().join('\n') || 'Nothing yet';
+  for (const g of d.guilds) {
+    const f = cards.get(g.id) || makeCard(g.id);
+    f.title.textContent = g.name;
+    const now = g.voice.find(c => c.id === g.current);
+    const min = g.since ? Math.floor((Date.now() - g.since) / 60000) : 0;
+    f.info.textContent = (now ? `In ${now.name} for ${Math.floor(min / 60)}h ${min % 60}m` : 'Not in voice') +
+      ` · ${g.drops} disconnects`;
+    fill(f.voice, g.saved, g.voice);
+    const s = g.settings;
+    fill(f.alerts, s.alerts, g.text, 'Off');
+    fill(f.reminder, s.reminder, g.text, 'Off');
+    fill(f.sayTo, f.sayTo.value, g.text);
+    for (const k of ['reminderText', 'every', 'joinAt', 'leaveAt']) fill(f[k], s[k]);
   }
 }
 
@@ -76,25 +151,34 @@ async function request(url, options) {
   render(data);
 }
 
-async function act(action, guildId, channelId) {
-  msg.textContent = 'Working...';
+async function act(action, body, done) {
+  toast('Working...');
   try {
     await request('/api/' + action, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(action === 'botstatus' ? { text: channelId } : { guildId, channelId }),
+      body: JSON.stringify(body),
     });
-  } catch (e) { msg.textContent = e.message; }
+    toast(done);
+    return true;
+  } catch (e) {
+    toast(e.message);
+    return false;
+  }
 }
 
-const input = document.getElementById('text');
-input.oninput = () => input.dataset.edited = '1';
-document.getElementById('set').onclick = async () => {
-  await act('botstatus', null, input.value);
-  delete input.dataset.edited;
+const refresh = () => request('/api/status').catch(e => {
+  $('dot').className = 'dot';
+  $('top').textContent = 'Cannot reach the bot: ' + e.message;
+});
+
+edited($('statusText'));
+edited($('presence'));
+$('saveProfile').onclick = async () => {
+  const body = { text: $('statusText').value, presence: $('presence').value };
+  if (await act('botstatus', body, 'Profile saved')) clean($('statusText'), $('presence'));
 };
 
-const refresh = () => request('/api/status').catch(() => msg.textContent = 'Cannot reach the bot');
 refresh();
 setInterval(refresh, 10000);
 </script>
