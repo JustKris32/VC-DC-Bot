@@ -44,25 +44,32 @@ const duration = ms => {
 
 function setPresence() {
   client.user?.setPresence({
+    status: config.presence || 'online',
     activities: config.status
       ? [{ type: ActivityType.Custom, name: 'custom', state: config.status }]
       : [],
   });
 }
 
-function setStatusText(text) {
+const PRESENCES = ['online', 'idle', 'dnd'];
+const INTERVALS = [1, 2, 3, 6, 12];
+
+function setStatusText(text, presence) {
+  if (PRESENCES.includes(presence)) config.presence = presence;
   config.status = text.trim().slice(0, 128);
   save();
   setPresence();
 }
 
 async function post(guild, channelId, content) {
-  if (!channelId) return;
+  if (!channelId) return false;
   try {
     const channel = await guild.channels.fetch(channelId);
     await channel.send({ content, allowedMentions: { parse: [] } });
+    return true;
   } catch (err) {
     log(`Could not send a message in ${guild.name}: ${err.message}`);
+    return false;
   }
 }
 
@@ -88,9 +95,20 @@ const commands = [
     .addStringOption(o => o.setName('text').setDescription('Leave empty to clear').setMaxLength(128)),
   command('alerts', 'Set the channel for disconnect alerts')
     .addChannelOption(textChannel),
-  command('reminder', 'Set the channel for the hourly reminder')
+  command('reminder', 'Set the channel for the repeating reminder')
     .addChannelOption(textChannel)
-    .addStringOption(o => o.setName('message').setDescription('Replace the reminder text').setMaxLength(2000)),
+    .addStringOption(o => o.setName('message').setDescription('Replace the reminder text').setMaxLength(2000))
+    .addIntegerOption(o => o.setName('every').setDescription('Hours between reminders (default 1)')
+      .addChoices(...INTERVALS.map(n => ({ name: `${n}h`, value: n })))),
+  command('remindnow', 'Send the reminder right now'),
+  command('rejoin', 'Reconnect to the saved voice channel'),
+  command('presence', 'Set the online status of the bot')
+    .addStringOption(o => o.setName('mode').setDescription('Status').setRequired(true)
+      .addChoices(...PRESENCES.map(p => ({ name: p, value: p })))),
+  command('say', 'Send a message as the bot')
+    .addChannelOption(o => o.setName('channel').setDescription('Text channel')
+      .addChannelTypes(ChannelType.GuildText).setRequired(true))
+    .addStringOption(o => o.setName('message').setDescription('Message').setMaxLength(2000).setRequired(true)),
   command('schedule', 'Daily join and leave times, leave both empty to clear')
     .addStringOption(o => o.setName('join').setDescription('24-hour time, like 08:00'))
     .addStringOption(o => o.setName('leave').setDescription('24-hour time, like 23:30')),
@@ -100,6 +118,8 @@ const busy = new Set();
 
 const since = new Map(); // server ID -> when the current connection started
 const dropped = new Map(); // server ID -> when it was lost
+const drops = new Map(); // server ID -> disconnects since the bot started
+const slot = s => Math.floor(Date.now() / (3_600_000 * (s.every || 1)));
 
 // Joins the saved channel if the bot is not already there
 async function ensure(guild) {
@@ -114,6 +134,7 @@ async function ensure(guild) {
   try {
     if (since.delete(guild.id)) {
       dropped.set(guild.id, Date.now());
+      drops.set(guild.id, (drops.get(guild.id) || 0) + 1);
       log(`Disconnected or moved in ${guild.name}`);
       await post(guild, alerts, 'I was disconnected or moved. Rejoining now.');
     }
@@ -174,6 +195,53 @@ function leave(guildId) {
   disconnect(guildId);
 }
 
+async function rejoin(guild) {
+  const s = settings(guild.id);
+  if (!s.channel) return 'Pick a voice channel first.';
+  s.active = true;
+  save();
+  since.delete(guild.id); // asked for, so not a drop
+  getVoiceConnection(guild.id)?.destroy();
+  await ensure(guild);
+  return since.has(guild.id) ? null : 'Could not join, check the logs.';
+}
+
+const canSend = (guild, channel) => channel?.type === ChannelType.GuildText &&
+  channel.permissionsFor(guild.members.me)
+    .has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages]);
+
+// Used by both the slash commands and the web page. Returns an error message or null
+function update(guild, changes) {
+  const s = settings(guild.id);
+  const next = {};
+  for (const key of ['alerts', 'reminder']) {
+    if (changes[key] === undefined) continue;
+    if (changes[key] && !canSend(guild, guild.channels.cache.get(changes[key]))) {
+      return 'I need View Channel and Send Messages permission in that channel.';
+    }
+    next[key] = changes[key] || null;
+  }
+  if (changes.every !== undefined) {
+    if (!INTERVALS.includes(Number(changes.every))) return 'Pick 1, 2, 3, 6 or 12 hours.';
+    next.every = Number(changes.every);
+  }
+  if (changes.reminderText !== undefined) {
+    next.reminderText = String(changes.reminderText).trim().slice(0, 2000) || REMINDER;
+  }
+  for (const key of ['joinAt', 'leaveAt']) {
+    if (changes[key] === undefined) continue;
+    if (changes[key] && !/^([01]\d|2[0-3]):[0-5]\d$/.test(changes[key])) return 'Use 24-hour HH:MM, like 08:00.';
+    next[key] = changes[key] || null;
+  }
+  const merged = { ...s, ...next };
+  if (merged.joinAt && merged.joinAt === merged.leaveAt) return 'Join and leave times must differ.';
+  // Changing where or how often restarts the timer, so it does not post right away
+  if (merged.reminder !== s.reminder || merged.every !== s.every) next.lastHour = slot(merged);
+  Object.assign(s, next);
+  save();
+  return null;
+}
+
 // Runs every 30 seconds: schedule, hourly reminder, then reconnect
 async function tick(guild) {
   const s = settings(guild.id);
@@ -188,7 +256,7 @@ async function tick(guild) {
     log(`Schedule ran at ${clock} in ${guild.name}`);
   }
 
-  const hour = Math.floor(Date.now() / 3_600_000);
+  const hour = slot(s);
   if (s.reminder && s.lastHour !== hour) {
     s.lastHour = hour;
     save();
@@ -253,31 +321,42 @@ client.on(Events.InteractionCreate, async i => {
 
   if (name === 'alerts' || name === 'reminder') {
     const channel = i.options.getChannel('channel');
-    if (channel && !channel.permissionsFor(i.guild.members.me)
-      .has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) {
-      return i.editReply(`I need View Channel and Send Messages permission for ${channel}.`);
-    }
-    s[name] = channel?.id || null;
+    const changes = { [name]: channel?.id || '' };
     if (name === 'reminder') {
-      s.lastHour = Math.floor(Date.now() / 3_600_000); // first one at the next hour
-      s.reminderText = i.options.getString('message') || s.reminderText;
+      const text = i.options.getString('message');
+      const every = i.options.getInteger('every');
+      if (text) changes.reminderText = text;
+      if (every) changes.every = every;
     }
-    save();
-    return i.editReply(channel ? `Set to ${channel}.` : 'Turned off.');
+    return i.editReply(update(i.guild, changes) || (channel ? `Set to ${channel}.` : 'Turned off.'));
   }
 
   if (name === 'schedule') {
-    const joinAt = i.options.getString('join');
-    const leaveAt = i.options.getString('leave');
-    const valid = t => !t || /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
-    if (!valid(joinAt) || !valid(leaveAt)) return i.editReply('Use 24-hour HH:MM, like 08:00.');
-    if (joinAt && joinAt === leaveAt) return i.editReply('Join and leave times must differ.');
-    s.joinAt = joinAt;
-    s.leaveAt = leaveAt;
-    save();
-    return i.editReply(joinAt || leaveAt
+    const joinAt = i.options.getString('join') || '';
+    const leaveAt = i.options.getString('leave') || '';
+    return i.editReply(update(i.guild, { joinAt, leaveAt }) || (joinAt || leaveAt
       ? `Schedule saved (${TIMEZONE}). Use /join once to pick the channel.`
-      : 'Schedule cleared.');
+      : 'Schedule cleared.'));
+  }
+
+  if (name === 'remindnow') {
+    if (!s.reminder) return i.editReply('Set a channel with /reminder first.');
+    const ok = await post(i.guild, s.reminder, s.reminderText || REMINDER);
+    return i.editReply(ok ? 'Sent.' : 'Could not send, check the logs.');
+  }
+
+  if (name === 'rejoin') return i.editReply((await rejoin(i.guild)) || 'Reconnected.');
+
+  if (name === 'presence') {
+    setStatusText(config.status || '', i.options.getString('mode', true));
+    return i.editReply('Presence updated.');
+  }
+
+  if (name === 'say') {
+    const channel = i.options.getChannel('channel', true);
+    const ok = canSend(i.guild, channel) &&
+      await post(i.guild, channel.id, i.options.getString('message', true));
+    return i.editReply(ok ? 'Sent.' : 'I cannot send messages there.');
   }
 });
 
@@ -298,25 +377,59 @@ function send(res, status, body, type = 'application/json') {
   res.end(type === 'application/json' ? JSON.stringify(body) : body);
 }
 
+const channelsOf = (guild, type) => guild.channels.cache
+  .filter(c => c.type === type)
+  .sort((a, b) => a.rawPosition - b.rawPosition)
+  .map(c => ({ id: c.id, name: c.name }));
+
 const status = () => ({
   online: client.isReady(),
+  ping: client.ws?.ping >= 0 ? Math.round(client.ws.ping) : null,
+  uptime: Math.floor(process.uptime() / 60),
+  timezone: TIMEZONE,
   botStatus: config.status || '',
+  presence: config.presence || 'online',
   logs,
-  guilds: client.guilds.cache.map(g => ({
-    id: g.id,
-    name: g.name,
-    saved: config.guilds[g.id]?.channel || null,
-    since: since.get(g.id) || null,
-    current: (getVoiceConnection(g.id) && g.members.me?.voice.channelId) || null,
-    channels: g.channels.cache
-      .filter(c => c.type === ChannelType.GuildVoice)
-      .sort((a, b) => a.rawPosition - b.rawPosition)
-      .map(c => ({ id: c.id, name: c.name })),
-  })),
+  guilds: client.guilds.cache.map(g => {
+    const s = config.guilds[g.id] || {};
+    return {
+      id: g.id,
+      name: g.name,
+      saved: s.channel || null,
+      since: since.get(g.id) || null,
+      drops: drops.get(g.id) || 0,
+      current: (getVoiceConnection(g.id) && g.members.me?.voice.channelId) || null,
+      voice: channelsOf(g, ChannelType.GuildVoice),
+      text: channelsOf(g, ChannelType.GuildText),
+      settings: {
+        alerts: s.alerts || '',
+        reminder: s.reminder || '',
+        reminderText: s.reminderText || REMINDER,
+        every: s.every || 1,
+        joinAt: s.joinAt || '',
+        leaveAt: s.leaveAt || '',
+      },
+    };
+  }),
 });
 
+// Block an address for a minute after 10 wrong passwords
+const failures = new Map();
+function lockedOut(ip) {
+  const f = failures.get(ip);
+  if (f && Date.now() - f.start > 60_000) failures.delete(ip);
+  return failures.get(ip)?.count >= 10;
+}
+
 async function handle(req, res) {
+  const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',').pop().trim();
+  if (lockedOut(ip)) return send(res, 429, { error: 'Too many wrong passwords, wait a minute' });
   if (!authorized(req)) {
+    if (req.headers.authorization) {
+      const f = failures.get(ip) || { start: Date.now(), count: 0 };
+      f.count++;
+      failures.set(ip, f);
+    }
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="AFK bot"' });
     return res.end('Password required');
   }
@@ -332,28 +445,40 @@ async function handle(req, res) {
   let raw = '';
   for await (const chunk of req) {
     raw += chunk;
-    if (raw.length > 2000) return send(res, 413, { error: 'Too large' });
+    if (raw.length > 10_000) return send(res, 413, { error: 'Too large' });
   }
-  const { guildId, channelId, text } = JSON.parse(raw);
+  const body = JSON.parse(raw);
   if (req.url === '/api/botstatus') {
-    if (typeof text !== 'string') return send(res, 400, { error: 'Missing text' });
-    setStatusText(text);
+    if (typeof body.text !== 'string') return send(res, 400, { error: 'Missing text' });
+    setStatusText(body.text, body.presence);
     return send(res, 200, status());
   }
-  const guild = client.guilds.cache.get(guildId);
+  const guild = client.guilds.cache.get(body.guildId);
   if (!guild) return send(res, 400, { error: 'Unknown server' });
+  const channel = guild.channels.cache.get(body.channelId);
+  let error = null;
 
   if (req.url === '/api/join') {
-    const channel = guild.channels.cache.get(channelId);
-    if (channel?.type !== ChannelType.GuildVoice) return send(res, 400, { error: 'Unknown voice channel' });
-    if (!(await join(guild, channel))) {
-      return send(res, 400, { error: 'Bot needs View Channel and Connect permission there' });
-    }
+    if (channel?.type !== ChannelType.GuildVoice) error = 'Unknown voice channel';
+    else if (!(await join(guild, channel))) error = 'Bot needs View Channel and Connect permission there';
   } else if (req.url === '/api/leave') {
     leave(guild.id);
+  } else if (req.url === '/api/rejoin') {
+    error = await rejoin(guild);
+  } else if (req.url === '/api/settings') {
+    error = update(guild, body.changes || {});
+  } else if (req.url === '/api/remindnow') {
+    const s = settings(guild.id);
+    if (!s.reminder) error = 'Save a reminder channel first';
+    else if (!(await post(guild, s.reminder, s.reminderText || REMINDER))) error = 'Could not send, check the logs';
+  } else if (req.url === '/api/say') {
+    const text = String(body.text || '').trim().slice(0, 2000);
+    if (!text) error = 'Type a message first';
+    else if (!canSend(guild, channel) || !(await post(guild, channel.id, text))) error = 'Cannot send messages there';
   } else {
     return send(res, 404, { error: 'Not found' });
   }
+  if (error) return send(res, 400, { error });
   send(res, 200, status());
 }
 
