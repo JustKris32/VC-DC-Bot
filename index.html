@@ -51,6 +51,9 @@
   .replying { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: #b5bac1; }
   .replying span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .replying button { width: auto; margin: 0; padding: 4px 10px; }
+  .stickers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; max-height: 220px; overflow-y: auto; }
+  .stickers button { background: #111214; padding: 4px; margin: 0; font-size: 12px; }
+  .stickers img { width: 100%; display: block; }
   #toast { position: fixed; left: 16px; right: 16px; bottom: 16px; max-width: 448px; margin: auto; background: #5865f2; padding: 12px; border-radius: 10px; }
 </style>
 </head>
@@ -81,6 +84,11 @@
   <h2>Recent logs</h2>
   <pre id="logs"></pre>
   <button id="copy" class="gray">Copy logs</button>
+</div>
+
+<div class="card" data-page="log">
+  <h2>Messages sent to the bot</h2>
+  <div id="inbox"></div>
 </div>
 <div id="toast" role="status" hidden></div>
 
@@ -145,6 +153,10 @@ function makeCard(id) {
     presets: el('div'), queue: el('div'), history: el('div'),
     titles: [],
   };
+  Object.assign(f, {
+    inbox: edited(el('select')), rules: el('div'), emoji: el('input', { placeholder: '🔥' }),
+    word: el('input', { placeholder: 'Any message' }), where: edited(el('select')),
+  });
   for (const n of [1, 2, 3, 6, 12]) f.every.add(new Option(n === 1 ? 'Every hour' : `Every ${n} hours`, n));
 
   // The message stays in the box after sending, until you change or clear it
@@ -155,7 +167,7 @@ function makeCard(id) {
   f.use = setText;
 
   const message = () => ({ guildId: id, channelId: f.sayTo.value, text: f.sayText.value });
-  const settingKeys = ['alerts', 'reminder', 'reminderText', 'every', 'joinAt', 'leaveAt'];
+  const settingKeys = ['alerts', 'inbox', 'reminder', 'reminderText', 'every', 'joinAt', 'leaveAt'];
   const saveSettings = async () => {
     const changes = Object.fromEntries(settingKeys.map(k => [k, f[k].value]));
     if (await act('settings', { guildId: id, changes }, 'Settings saved')) {
@@ -191,9 +203,14 @@ function makeCard(id) {
       field('Reminder message (put --- on its own line between messages to pick one at random)', f.reminderText),
       field('How often', f.every),
       field('Disconnect alerts channel', f.alerts),
+      field('Copy messages sent to the bot into', f.inbox),
       el('div', { className: 'row' }, field('Daily join', f.joinAt), field('Daily leave', f.leaveAt)),
       button('Save settings', '', saveSettings),
-      button('Send reminder now', 'gray', () => act('remindnow', { guildId: id }, 'Reminder sent'))));
+      button('Send reminder now', 'gray', () => act('remindnow', { guildId: id }, 'Reminder sent'))),
+    page('set', el('label', {}, 'Auto react rules'), f.rules,
+      field('Emoji', f.emoji), field('Only if the message contains', f.word), field('Only in channel', f.where),
+      button('Add rule', '', () => act('autoreact', { guildId: id, emoji: f.emoji.value, word: f.word.value, channelId: f.where.value }, 'Rule added')),
+      button('Remove all rules', 'red', () => confirm('Remove all auto react rules?') && act('autoreact', { guildId: id, clear: true }, 'Removed'))));
   makeChat(id, f, page);
   cards.set(id, f);
   showTab(tab);
@@ -208,6 +225,7 @@ function makeChat(id, f, page) {
     id, messages: [], selected: null, replyTo: null, emojis: [], dragging: false,
     channel: edited(el('select')), feed: el('div', { className: 'feed' }),
     bar: el('div', { className: 'replying', hidden: true }), barText: el('span'),
+    grid: el('div', { className: 'stickers', hidden: true }),
     input: el('textarea', { rows: 2, maxLength: 2000, placeholder: 'Message' }),
   };
   c.setReply = m => {
@@ -233,7 +251,16 @@ function makeChat(id, f, page) {
   });
   $('servers').append(page('chat', field('Channel', c.channel),
     el('p', { className: 'muted', textContent: 'Swipe a message left to reply. Tap it to react.' }),
-    c.feed, c.bar, c.input, send));
+    c.feed, c.bar, c.input, send,
+    button('Stickers', 'gray', () => c.grid.hidden = !c.grid.hidden), c.grid));
+  c.drawStickers = stickers => list(c.grid, stickers, x => el('button', {
+    title: x.name,
+    onclick: async () => {
+      const where = c.channel.selectedOptions[0]?.text;
+      if (!confirm(`Send sticker "${x.name}" to #${where}?`)) return;
+      if (await chat(c, 'sticker', { stickerId: x.id, replyTo: c.replyTo }, 'Sticker sent')) c.setReply(null);
+    },
+  }, x.image ? el('img', { src: x.url, alt: x.name, loading: 'lazy' }) : x.name));
   f.chat = c;
   chats.push(c);
 }
@@ -356,6 +383,7 @@ function render(d) {
   fill($('statusText'), d.botStatus);
   fill($('presence'), d.presence);
   $('logs').textContent = d.logs.slice().reverse().join('\n') || 'Nothing yet';
+  list($('inbox'), d.inbox, m => item(`${m.author} · ${m.where} · ${new Date(m.at).toLocaleString()}\n${m.text}`));
   for (const g of d.guilds) {
     const f = cards.get(g.id) || makeCard(g.id);
     for (const t of f.titles) t.textContent = g.name;
@@ -368,6 +396,10 @@ function render(d) {
     fill(f.voice, g.saved, g.voice);
     const s = g.settings;
     fill(f.alerts, s.alerts, g.text, 'Off');
+    fill(f.inbox, s.inbox, g.text, 'Off');
+    fill(f.where, f.where.value, g.text, 'Every channel');
+    list(f.rules, g.autoreacts, r => item(`${r.emoji}  ${r.word ? `"${r.word}"` : 'any message'}${r.channel ? ' in #' + r.channel : ''}`));
+    f.chat.drawStickers(g.stickers);
     fill(f.reminder, s.reminder, g.text, 'Off');
     fill(f.sayTo, f.sayTo.value, g.text);
     f.chat.emojis = g.emojis;
