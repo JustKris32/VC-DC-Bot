@@ -29,6 +29,9 @@ for (const [key, value] of Object.entries(config)) {
   delete config[key];
 }
 const settings = id => (config.guilds[id] ||= {});
+for (const g of Object.values(config.guilds)) {
+  for (const rule of g.autoreacts || []) rule.id ||= crypto.randomUUID();
+}
 
 const logs = [];
 function log(text) {
@@ -425,7 +428,7 @@ function addReact(guildId, emoji, word, channelId) {
   const s = settings(guildId);
   s.autoreacts ||= [];
   if (s.autoreacts.length >= 10) return 'Only 10 auto react rules.';
-  s.autoreacts.push({ emoji: String(emoji).trim().slice(0, 60), word: String(word || '').trim().toLowerCase().slice(0, 50), channelId: channelId || '' });
+  s.autoreacts.push({ id: crypto.randomUUID(), emoji: String(emoji).trim().slice(0, 60), word: String(word || '').trim().toLowerCase().slice(0, 50), channelId: channelId || '' });
   save();
   return null;
 }
@@ -455,7 +458,9 @@ client.on(Events.MessageCreate, async message => {
   if (!guild) return;
 
   const content = message.content.toLowerCase();
-  for (const rule of settings(guild.id).autoreacts || []) {
+  // The owner never gets auto reacts
+  const isOwner = author.id === (process.env.OWNER_ID || guild.ownerId);
+  for (const rule of (isOwner ? [] : settings(guild.id).autoreacts || [])) {
     if (rule.channelId && rule.channelId !== message.channelId) continue;
     if (rule.word && !content.includes(rule.word)) continue;
     await message.react(rule.emoji).catch(err => log(`Auto react failed: ${err.message}`));
@@ -724,7 +729,11 @@ async function handle(req, res) {
     s.queue = (s.queue || []).filter(m => m.id !== body.id);
     save();
   } else if (req.url === '/api/autoreact') {
-    if (body.clear) {
+    if (body.remove) {
+      const g = settings(guild.id);
+      g.autoreacts = (g.autoreacts || []).filter(r => r.id !== body.remove);
+      save();
+    } else if (body.clear) {
       settings(guild.id).autoreacts = [];
       save();
     } else if (!String(body.emoji || '').trim()) error = 'Type an emoji first';
