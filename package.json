@@ -2,7 +2,11 @@
   "name": "afk-bot",
   "version": "1.0.0",
   "main": "index.js",
-  "scripts": { "start": "node index.js" },
+  "scripts": {
+    "dev": "node index.js",
+    "start": "node index.js",
+    "build": "node --check index.js && node --check fun.js"
+  },
   "engines": { "node": ">=22.12.0" },
   "dependencies": {
     "@discordjs/voice": "^0.19.2",

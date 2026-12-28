@@ -581,6 +581,7 @@ const PASSWORD = process.env.DASHBOARD_PASSWORD;
 const hash = s => crypto.createHash('sha256').update(s).digest();
 
 function authorized(req) {
+  if (!PASSWORD) return true;
   const [type, value] = (req.headers.authorization || '').split(' ');
   if (type !== 'Basic' || !value) return false;
   const decoded = Buffer.from(value, 'base64').toString();
@@ -661,11 +662,11 @@ async function handle(req, res) {
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="AFK bot"' });
     return res.end('Password required');
   }
-  if (req.method === 'GET' && req.url === '/') {
+  const url = new URL(req.url, 'http://localhost');
+  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
     return send(res, 200, fs.readFileSync(path.join(__dirname, 'index.html')), 'text/html; charset=utf-8');
   }
-  if (req.method === 'GET' && req.url === '/api/status') return send(res, 200, status());
-  const url = new URL(req.url, 'http://localhost');
+  if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, status());
   if (req.method === 'GET' && url.pathname === '/api/messages') {
     const guild = client.guilds.cache.get(url.searchParams.get('guildId'));
     const channel = chatChannel(guild, url.searchParams.get('channelId'));
@@ -754,16 +755,19 @@ async function handle(req, res) {
   send(res, 200, status());
 }
 
-if (PASSWORD) {
-  http.createServer((req, res) => handle(req, res).catch(err => {
-    console.error(err);
-    send(res, 500, { error: 'Something went wrong' });
-  })).listen(process.env.PORT || 3000, () => console.log('Dashboard running'));
-} else {
-  console.log('Dashboard off: set DASHBOARD_PASSWORD to turn it on');
-}
+const PORT = Number(process.env.PORT) || 3000;
+http.createServer((req, res) => handle(req, res).catch(err => {
+  console.error(err);
+  if (!res.headersSent) send(res, 500, { error: 'Something went wrong' });
+})).listen(PORT, '0.0.0.0', () => {
+  console.log(`Dashboard running on http://0.0.0.0:${PORT}${PASSWORD ? '' : ' (DASHBOARD_PASSWORD not set; auth disabled)'}`);
+});
 
 process.on('unhandledRejection', console.error);
-client.login(process.env.DISCORD_TOKEN).catch(err => {
-  log(`Login failed: ${err.message}. Check the token and turn on Message Content Intent.`);
-});
+if (process.env.DISCORD_TOKEN) {
+  client.login(process.env.DISCORD_TOKEN).catch(err => {
+    log(`Login failed: ${err.message}. Check the token and turn on Message Content Intent.`);
+  });
+} else {
+  log('Discord bot offline: set DISCORD_TOKEN to connect.');
+}
