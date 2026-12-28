@@ -6,6 +6,7 @@
 <title>AFK Bot</title>
 <style>
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { font: 15px system-ui, sans-serif; background: #111214; color: #f2f3f5; max-width: 480px; margin: auto; padding: 16px 16px 70px; }
   h1 { font-size: 22px; margin: 4px 0; }
   .card { background: #232428; border-radius: 14px; padding: 16px; margin-top: 14px; }
@@ -24,6 +25,32 @@
   .dot.on { background: #23a55a; }
   summary { cursor: pointer; font-weight: 600; margin-top: 14px; }
   pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 260px; overflow: auto; }
+  nav { position: sticky; top: 0; display: flex; gap: 6px; background: #111214; padding: 8px 0; z-index: 1; }
+  nav button { background: #232428; margin: 0; padding: 10px 4px; }
+  nav button.active { background: #5865f2; }
+  .tiles { display: flex; gap: 8px; margin-top: 10px; }
+  .tile { flex: 1; background: #111214; border-radius: 10px; padding: 10px; text-align: center; }
+  .tile b { display: block; font-size: 18px; }
+  .tile span { color: #b5bac1; font-size: 12px; }
+  .item { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
+  .item p { flex: 1; min-width: 0; margin: 0; background: #111214; border-radius: 8px; padding: 9px; white-space: pre-wrap; word-break: break-word; }
+  .item button { width: auto; margin: 0; padding: 9px 11px; }
+  .count { text-align: right; font-size: 12px; margin: 2px 0 0; color: #b5bac1; }
+  .feed { height: 55vh; overflow-y: auto; overflow-x: hidden; background: #111214; border-radius: 10px; margin-top: 10px; padding: 6px; }
+  .msg { display: flex; gap: 10px; padding: 7px 4px; touch-action: pan-y; cursor: pointer; border-radius: 8px; }
+  .msg.selected { background: #2b2d31; }
+  .msg > img { width: 36px; height: 36px; border-radius: 50%; }
+  .body { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }
+  .body small, .quote { color: #949ba4; font-size: 12px; }
+  .body .pic { display: block; max-width: 100%; max-height: 200px; border-radius: 8px; margin-top: 4px; }
+  .body a { display: block; color: #00a8fc; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chips button { width: auto; margin: 4px 0 0; padding: 4px 9px; background: #2b2d31; }
+  .chips button.mine { background: #3b4270; outline: 1px solid #5865f2; }
+  .chips img { width: 20px; height: 20px; vertical-align: middle; }
+  .replying { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: #b5bac1; }
+  .replying span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .replying button { width: auto; margin: 0; padding: 4px 10px; }
   #toast { position: fixed; left: 16px; right: 16px; bottom: 16px; max-width: 448px; margin: auto; background: #5865f2; padding: 12px; border-radius: 10px; }
 </style>
 </head>
@@ -31,7 +58,15 @@
 <h1>AFK Bot</h1>
 <p class="muted"><span id="dot" class="dot"></span><span id="top">Loading...</span></p>
 
-<div class="card">
+<nav>
+  <button data-tab="home" class="active">Home</button>
+  <button data-tab="chat">Chat</button>
+  <button data-tab="msg">Send</button>
+  <button data-tab="set">Settings</button>
+  <button data-tab="log">Logs</button>
+</nav>
+
+<div class="card" data-page="set">
   <h2>Bot profile</h2>
   <label>Custom status <input id="statusText" maxlength="128" placeholder="AFK in Lounge"></label>
   <label>Presence
@@ -42,7 +77,11 @@
 
 <div id="servers"></div>
 
-<div class="card"><h2>Recent logs</h2><pre id="logs"></pre></div>
+<div class="card" data-page="log">
+  <h2>Recent logs</h2>
+  <pre id="logs"></pre>
+  <button id="copy" class="gray">Copy logs</button>
+</div>
 <div id="toast" role="status" hidden></div>
 
 <script>
@@ -78,69 +117,269 @@ function fill(input, value, channels, empty) {
 const edited = input => { input.oninput = () => input.dataset.edited = '1'; return input; };
 const clean = (...inputs) => inputs.forEach(i => delete i.dataset.edited);
 
+let tab = 'home';
+function showTab(name) {
+  tab = name;
+  if (name === 'chat') setTimeout(() => { for (const c of chats) { delete c.feed.dataset.key; } poll(); });
+  for (const p of document.querySelectorAll('[data-page]')) p.hidden = p.dataset.page !== tab;
+  for (const n of document.querySelectorAll('nav button')) n.classList.toggle('active', n.dataset.tab === tab);
+}
+
+// Browser storage can be unavailable, so drafts are optional
+const draft = {
+  get: k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+};
+
+const button = (text, className, run) => el('button', { textContent: text, className, onclick: run });
+
 function makeCard(id) {
   const f = {
-    title: el('h2'), info: el('p', { className: 'muted' }),
+    info: el('p', { className: 'muted' }), tiles: el('div', { className: 'tiles' }), members: el('p', { className: 'muted' }),
     voice: edited(el('select')), alerts: edited(el('select')), reminder: edited(el('select')),
-    reminderText: edited(el('textarea', { rows: 3, maxLength: 2000 })),
+    reminderText: edited(el('textarea', { rows: 4, maxLength: 2000 })),
     every: edited(el('select')), joinAt: edited(el('input', { type: 'time' })),
     leaveAt: edited(el('input', { type: 'time' })),
-    sayTo: edited(el('select')), sayText: el('textarea', { rows: 2, maxLength: 2000, placeholder: 'Type a message' }),
+    sayTo: edited(el('select')), sayText: el('textarea', { rows: 3, maxLength: 2000, placeholder: 'Type a message' }),
+    count: el('p', { className: 'count' }), minutes: el('input', { type: 'number', min: 1, max: 10080, value: 10 }),
+    presets: el('div'), queue: el('div'), history: el('div'),
+    titles: [],
   };
   for (const n of [1, 2, 3, 6, 12]) f.every.add(new Option(n === 1 ? 'Every hour' : `Every ${n} hours`, n));
-  const button = (text, className, run) => el('button', { textContent: text, className, onclick: run });
+
+  // The message stays in the box after sending, until you change or clear it
+  const counted = () => f.count.textContent = `${f.sayText.value.length} / 2000`;
+  const setText = text => { f.sayText.value = text; draft.set('msg' + id, text); counted(); };
+  f.sayText.oninput = () => setText(f.sayText.value);
+  setText(draft.get('msg' + id));
+  f.use = setText;
+
+  const message = () => ({ guildId: id, channelId: f.sayTo.value, text: f.sayText.value });
   const settingKeys = ['alerts', 'reminder', 'reminderText', 'every', 'joinAt', 'leaveAt'];
   const saveSettings = async () => {
     const changes = Object.fromEntries(settingKeys.map(k => [k, f[k].value]));
-    const inputs = settingKeys.map(k => f[k]);
-    if (await act('settings', { guildId: id, changes }, 'Settings saved')) { clean(...inputs); refresh(); }
+    if (await act('settings', { guildId: id, changes }, 'Settings saved')) {
+      clean(...settingKeys.map(k => f[k]));
+      refresh();
+    }
   };
-  f.root = el('div', { className: 'card' }, f.title, f.info,
-    field('Voice channel', f.voice),
-    el('div', { className: 'row' },
-      button('Join', '', async () => { if (await act('join', { guildId: id, channelId: f.voice.value }, 'Joined')) clean(f.voice); }),
-      button('Rejoin', 'gray', () => act('rejoin', { guildId: id }, 'Reconnected')),
-      button('Leave', 'red', () => act('leave', { guildId: id }, 'Left'))),
-    el('details', {}, el('summary', { textContent: 'Reminder, alerts and schedule' }),
-      field('Reminder channel', f.reminder),
-      field('Reminder message', f.reminderText),
+  const page = (name, ...children) => {
+    const title = el('h2');
+    f.titles.push(title);
+    const c = el('div', { className: 'card' }, title, ...children);
+    c.dataset.page = name;
+    return c;
+  };
+  $('servers').append(
+    page('home', f.info, f.tiles, f.members,
+      field('Voice channel', f.voice),
+      el('div', { className: 'row' },
+        button('Join', '', async () => { if (await act('join', { guildId: id, channelId: f.voice.value }, 'Joined')) clean(f.voice); }),
+        button('Rejoin', 'gray', () => act('rejoin', { guildId: id }, 'Reconnected')),
+        button('Leave', 'red', () => confirm('Leave the voice channel?') && act('leave', { guildId: id }, 'Left')))),
+    page('msg', field('Channel', f.sayTo), field('Message', f.sayText), f.count,
+      el('div', { className: 'row' },
+        button('Send', '', () => act('say', message(), 'Sent')),
+        button('Save', 'gray', () => act('preset', message(), 'Message saved')),
+        button('Clear', 'gray', () => setText(''))),
+      field('Or send later (minutes from now)', f.minutes),
+      button('Send later', 'gray', () => act('later', { ...message(), minutes: Number(f.minutes.value) }, 'Scheduled')),
+      el('label', {}, 'Saved messages'), f.presets,
+      el('label', {}, 'Waiting to send'), f.queue,
+      el('label', {}, 'Recently sent'), f.history),
+    page('set', field('Reminder channel', f.reminder),
+      field('Reminder message (put --- on its own line between messages to pick one at random)', f.reminderText),
       field('How often', f.every),
       field('Disconnect alerts channel', f.alerts),
       el('div', { className: 'row' }, field('Daily join', f.joinAt), field('Daily leave', f.leaveAt)),
       button('Save settings', '', saveSettings),
-      button('Send reminder now', 'gray', () => act('remindnow', { guildId: id }, 'Reminder sent'))),
-    el('details', {}, el('summary', { textContent: 'Send a message' }),
-      field('Channel', f.sayTo),
-      field('Message', f.sayText),
-      button('Send', '', async () => {
-        if (await act('say', { guildId: id, channelId: f.sayTo.value, text: f.sayText.value }, 'Sent')) f.sayText.value = '';
-      })));
-  $('servers').append(f.root);
+      button('Send reminder now', 'gray', () => act('remindnow', { guildId: id }, 'Reminder sent'))));
+  makeChat(id, f, page);
   cards.set(id, f);
+  showTab(tab);
   return f;
 }
 
+const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+const chats = [];
+
+function makeChat(id, f, page) {
+  const c = {
+    id, messages: [], selected: null, replyTo: null, emojis: [], dragging: false,
+    channel: edited(el('select')), feed: el('div', { className: 'feed' }),
+    bar: el('div', { className: 'replying', hidden: true }), barText: el('span'),
+    input: el('textarea', { rows: 2, maxLength: 2000, placeholder: 'Message' }),
+  };
+  c.setReply = m => {
+    c.replyTo = m?.id || null;
+    c.bar.hidden = !m;
+    c.barText.textContent = m ? `Replying to ${m.author}: ${m.text}` : '';
+    if (m) c.input.focus();
+  };
+  c.bar.append(c.barText, button('✕', 'gray', () => c.setReply(null)));
+  c.channel.onchange = () => {
+    c.channel.dataset.edited = '1';
+    c.messages = []; c.selected = null; c.setReply(null);
+    c.feed.replaceChildren(el('p', { className: 'muted', textContent: 'Loading...' }));
+    delete c.feed.dataset.key;
+    load(c);
+  };
+  const send = button('Send', '', async () => {
+    const text = c.input.value;
+    if (!text.trim()) return toast('Type a message first');
+    send.disabled = true;
+    if (await chat(c, 'send', { text, replyTo: c.replyTo }, 'Sent')) { c.input.value = ''; c.setReply(null); }
+    send.disabled = false;
+  });
+  $('servers').append(page('chat', field('Channel', c.channel),
+    el('p', { className: 'muted', textContent: 'Swipe a message left to reply. Tap it to react.' }),
+    c.feed, c.bar, c.input, send));
+  f.chat = c;
+  chats.push(c);
+}
+
+async function chat(c, action, extra, done) {
+  const ok = await act('chat/' + action, { guildId: c.id, channelId: c.channel.value, ...extra }, done);
+  if (ok) await load(c);
+  return ok;
+}
+
+async function load(c) {
+  const channelId = c.channel.value;
+  if (!channelId) return;
+  try {
+    const res = await fetch('/api/messages?' + new URLSearchParams({ guildId: c.id, channelId }));
+    const data = await res.json();
+    if (channelId !== c.channel.value) return;
+    if (!res.ok) throw new Error(data.error);
+    c.messages = data.messages;
+    drawChat(c);
+  } catch (e) {
+    delete c.feed.dataset.key;
+    c.feed.replaceChildren(el('p', { className: 'muted', textContent: e.message }));
+  }
+}
+
+function swipe(row, c, m) {
+  let x = null, y = 0, moved = false;
+  const reset = () => { x = null; c.dragging = false; row.style.transform = ''; };
+  row.onpointerdown = e => { x = e.clientX; y = e.clientY; moved = false; };
+  row.onpointermove = e => {
+    if (x === null) return;
+    const dx = e.clientX - x;
+    if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(e.clientY - y)) return;
+    moved = c.dragging = true;
+    row.setPointerCapture(e.pointerId);
+    row.style.transform = `translateX(${Math.max(-90, Math.min(0, dx))}px)`;
+  };
+  row.onpointerup = e => {
+    const replied = x !== null && moved && e.clientX - x < -60;
+    reset();
+    if (replied) c.setReply(m);
+  };
+  row.onpointercancel = reset;
+  row.onclick = e => {
+    if (moved || e.target.closest('button, a')) return;
+    c.selected = c.selected === m.id ? null : m.id;
+    drawChat(c);
+  };
+}
+
+function drawMessage(c, m) {
+  const react = emoji => chat(c, 'react', { messageId: m.id, emoji }, 'Done');
+  const body = el('div', { className: 'body' });
+  if (m.reply) body.append(el('div', { className: 'quote', textContent: '↪ ' + m.reply }));
+  body.append(el('b', { textContent: m.author }),
+    el('small', { textContent: '  ' + new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }),
+    el('div', { textContent: m.text }));
+  for (const file of m.files) {
+    body.append(file.image
+      ? el('img', { className: 'pic', src: file.url, alt: file.name, draggable: false })
+      : el('a', { href: file.url, target: '_blank', rel: 'noopener', textContent: file.name }));
+  }
+  const counts = el('div', { className: 'chips' });
+  for (const r of m.reactions) {
+    counts.append(button(`${r.label} ${r.count}`, r.me ? 'mine' : '', () => react(r.key)));
+  }
+  body.append(counts);
+  if (c.selected === m.id) {
+    const actions = el('div', { className: 'chips' });
+    for (const e of EMOJIS) actions.append(button(e, '', () => react(e)));
+    for (const e of c.emojis) {
+      actions.append(el('button', { title: e.label, onclick: () => react(e.key) }, el('img', { src: e.url, alt: e.label })));
+    }
+    actions.append(button('Other', '', () => { const e = prompt('Type an emoji'); if (e) react(e); }),
+      button('Reply', '', () => c.setReply(m)),
+      button('Copy', '', () => navigator.clipboard.writeText(m.text).then(() => toast('Copied'), () => toast('Could not copy'))));
+    if (m.mine) actions.append(button('Delete', 'red', () => confirm('Delete this message?') && chat(c, 'delete', { messageId: m.id }, 'Deleted')));
+    body.append(actions);
+  }
+  const row = el('div', { className: 'msg' + (c.selected === m.id ? ' selected' : '') },
+    el('img', { src: m.avatar, alt: '', draggable: false }), body);
+  swipe(row, c, m);
+  return row;
+}
+
+function drawChat(c) {
+  // Attachment links change on every fetch, so ignore their query part when comparing
+  const key = JSON.stringify([c.selected, c.messages]).replace(/\?[^"]*"/g, '"');
+  if (c.dragging || c.feed.dataset.key === key) return;
+  const stick = !c.feed.dataset.key || c.feed.scrollHeight - c.feed.scrollTop - c.feed.clientHeight < 60;
+  const top = c.feed.scrollTop;
+  c.feed.dataset.key = key;
+  c.feed.replaceChildren(...c.messages.map(m => drawMessage(c, m)));
+  c.feed.scrollTop = stick ? c.feed.scrollHeight : top;
+}
+
+let loading = false;
+async function poll() {
+  if (loading || tab !== 'chat' || document.hidden) return;
+  loading = true;
+  for (const c of chats) await load(c);
+  loading = false;
+}
+setInterval(poll, 3000);
+
+// Rebuild a list only when its contents change
+function list(box, items, row) {
+  const key = JSON.stringify(items);
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.replaceChildren(...(items.length ? items.map(row) : [el('p', { className: 'muted', textContent: 'None' })]));
+}
+const item = (text, ...buttons) => el('div', { className: 'item' }, el('p', { textContent: text }), ...buttons);
+const tile = (value, name) => el('div', { className: 'tile' }, el('b', { textContent: value }), el('span', { textContent: name }));
+
 function render(d) {
   $('dot').className = 'dot' + (d.online ? ' on' : '');
-  $('top').textContent = d.online
-    ? `Online · ping ${d.ping ?? '?'} ms · running ${Math.floor(d.uptime / 60)}h ${d.uptime % 60}m · ${d.timezone}`
-    : 'Offline, check the logs';
+  $('top').textContent = d.online ? `Online · ${d.timezone}` : 'Offline, check the logs';
   fill($('statusText'), d.botStatus);
   fill($('presence'), d.presence);
   $('logs').textContent = d.logs.slice().reverse().join('\n') || 'Nothing yet';
   for (const g of d.guilds) {
     const f = cards.get(g.id) || makeCard(g.id);
-    f.title.textContent = g.name;
+    for (const t of f.titles) t.textContent = g.name;
     const now = g.voice.find(c => c.id === g.current);
     const min = g.since ? Math.floor((Date.now() - g.since) / 60000) : 0;
-    f.info.textContent = (now ? `In ${now.name} for ${Math.floor(min / 60)}h ${min % 60}m` : 'Not in voice') +
-      ` · ${g.drops} disconnects`;
+    f.info.textContent = now ? `In ${now.name}, muted and deafened` : 'Not in voice';
+    f.tiles.replaceChildren(tile(`${Math.floor(min / 60)}h ${min % 60}m`, 'connected'),
+      tile(g.drops, 'disconnects'), tile(d.ping === null ? '?' : `${d.ping} ms`, 'ping'));
+    f.members.textContent = now ? 'With: ' + (g.members.join(', ') || 'nobody else') : '';
     fill(f.voice, g.saved, g.voice);
     const s = g.settings;
     fill(f.alerts, s.alerts, g.text, 'Off');
     fill(f.reminder, s.reminder, g.text, 'Off');
     fill(f.sayTo, f.sayTo.value, g.text);
+    f.chat.emojis = g.emojis;
+    if (!f.chat.channel.options.length) fill(f.chat.channel, '', g.text);
     for (const k of ['reminderText', 'every', 'joinAt', 'leaveAt']) fill(f[k], s[k]);
+    list(f.presets, g.presets, p => item(p,
+      button('Use', 'gray', () => f.use(p)),
+      button('✕', 'red', () => act('preset', { guildId: g.id, text: p, remove: true }, 'Removed'))));
+    list(f.queue, g.queue, m => item(`${new Date(m.at).toLocaleString()} in #${m.channel}\n${m.text}`,
+      button('Cancel', 'red', () => act('cancel', { guildId: g.id, id: m.id }, 'Cancelled'))));
+    list(f.history, g.history, m => item(`#${m.channel}: ${m.text}`,
+      button('Use', 'gray', () => f.use(m.text))));
   }
 }
 
@@ -171,6 +410,11 @@ const refresh = () => request('/api/status').catch(e => {
   $('dot').className = 'dot';
   $('top').textContent = 'Cannot reach the bot: ' + e.message;
 });
+
+for (const n of document.querySelectorAll('nav button')) n.onclick = () => showTab(n.dataset.tab);
+$('copy').onclick = () => navigator.clipboard.writeText($('logs').textContent)
+  .then(() => toast('Copied'), () => toast('Could not copy'));
+showTab(tab);
 
 edited($('statusText'));
 edited($('presence'));
