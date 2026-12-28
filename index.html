@@ -3,230 +3,1659 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AFK Bot</title>
+<title>AFK Bot — Command Console</title>
+<meta name="description" content="Control panel and interactive command center for your Discord AFK voice bot.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
+  :root {
+    --bg: #0b0e14;
+    --surface: #121722;
+    --surface-hover: #182030;
+    --input: #0e121b;
+    --border: rgba(148, 163, 184, 0.14);
+    --border-strong: rgba(148, 163, 184, 0.28);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #5865f2;
+    --accent-hover: #4752c4;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --radius: 12px;
+    --radius-sm: 8px;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { font: 15px system-ui, sans-serif; background: #111214; color: #f2f3f5; max-width: 480px; margin: auto; padding: 16px 16px 70px; }
-  h1 { font-size: 22px; margin: 4px 0; }
-  .card { background: #232428; border-radius: 14px; padding: 16px; margin-top: 14px; }
-  h2 { font-size: 16px; margin: 0; }
-  label { display: block; margin-top: 12px; color: #b5bac1; font-size: 13px; }
-  input, select, textarea, button { width: 100%; font: inherit; border: 0; border-radius: 8px; padding: 11px; margin-top: 6px; }
-  input, select, textarea { background: #111214; color: inherit; color-scheme: dark; }
-  textarea { resize: vertical; }
-  button { background: #5865f2; color: #fff; cursor: pointer; margin-top: 10px; }
-  button.red { background: #c73338; }
-  button.gray { background: #4e5058; }
-  .row { display: flex; gap: 8px; }
-  .row > * { flex: 1; min-width: 0; }
-  .muted { color: #b5bac1; margin: 6px 0 0; }
-  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #80848e; margin-right: 6px; }
-  .dot.on { background: #23a55a; }
-  summary { cursor: pointer; font-weight: 600; margin-top: 14px; }
-  pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 260px; overflow: auto; }
-  nav { position: sticky; top: 0; display: flex; gap: 6px; background: #111214; padding: 8px 0; z-index: 1; }
-  nav button { background: #232428; margin: 0; padding: 10px 4px; }
-  nav button.active { background: #5865f2; }
-  .tiles { display: flex; gap: 8px; margin-top: 10px; }
-  .tile { flex: 1; background: #111214; border-radius: 10px; padding: 10px; text-align: center; }
-  .tile b { display: block; font-size: 18px; }
-  .tile span { color: #b5bac1; font-size: 12px; }
-  .item { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
-  .item p { flex: 1; min-width: 0; margin: 0; background: #111214; border-radius: 8px; padding: 9px; white-space: pre-wrap; word-break: break-word; }
-  .item button { width: auto; margin: 0; padding: 9px 11px; }
-  .count { text-align: right; font-size: 12px; margin: 2px 0 0; color: #b5bac1; }
-  .feed { height: 55vh; overflow-y: auto; overflow-x: hidden; background: #111214; border-radius: 10px; margin-top: 10px; padding: 6px; }
-  .msg { display: flex; gap: 10px; padding: 7px 4px; touch-action: pan-y; cursor: pointer; border-radius: 8px; }
-  .msg.selected { background: #2b2d31; }
-  .msg > img { width: 36px; height: 36px; border-radius: 50%; }
-  .body { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }
-  .body small, .quote { color: #949ba4; font-size: 12px; }
-  .body .pic { display: block; max-width: 100%; max-height: 200px; border-radius: 8px; margin-top: 4px; }
-  .body a { display: block; color: #00a8fc; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .chips button { width: auto; margin: 4px 0 0; padding: 4px 9px; background: #2b2d31; }
-  .chips button.mine { background: #3b4270; outline: 1px solid #5865f2; }
-  .chips img { width: 20px; height: 20px; vertical-align: middle; }
-  .replying { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: #b5bac1; }
-  .replying span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .replying button { width: auto; margin: 0; padding: 4px 10px; }
-  .stickers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; max-height: 220px; overflow-y: auto; }
-  .stickers button { background: #111214; padding: 4px; margin: 0; font-size: 12px; }
-  .stickers img { width: 100%; display: block; }
-  #toast { position: fixed; left: 16px; right: 16px; bottom: 16px; max-width: 448px; margin: auto; background: #5865f2; padding: 12px; border-radius: 10px; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+  }
+
+  button, input, select, textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  /* Layout Shell */
+  .shell {
+    display: flex;
+    min-height: 100vh;
+  }
+
+  .sidebar {
+    width: 248px;
+    flex-shrink: 0;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    padding: 20px 16px;
+    display: flex;
+    flex-direction: column;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+  }
+
+  .brand {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text);
+    padding: 4px 10px 18px;
+    white-space: nowrap;
+  }
+
+  .nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+  }
+
+  .nav-btn {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    color: var(--muted);
+    border: 0;
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    min-height: 40px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 150ms cubic-bezier(0.16, 1, 0.3, 1), color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .nav-btn:hover { background: var(--surface-hover); color: var(--text); }
+  .nav-btn.active { background: var(--accent); color: #fff; }
+
+  .sidebar-status {
+    margin-top: auto;
+    padding: 14px 10px 4px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .status-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--red);
+    flex-shrink: 0;
+  }
+  .dot.on { background: var(--green); }
+
+  .main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 16px 28px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+
+  .topbar-title {
+    font-size: 16px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .topbar-meta {
+    font-size: 12px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mobile-nav {
+    display: none;
+    gap: 4px;
+    padding: 8px 12px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    position: sticky;
+    top: 57px;
+    z-index: 9;
+  }
+  .mobile-nav .nav-btn {
+    width: auto;
+    flex-shrink: 0;
+    padding: 8px 14px;
+    min-height: 40px;
+  }
+
+  .content {
+    width: 100%;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 24px 28px 64px;
+  }
+
+  .page-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-bottom: 20px;
+  }
+
+  .page-head h1 {
+    font-size: 26px;
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+    margin: 0;
+    text-wrap: balance;
+  }
+
+  .page-head p {
+    margin: 4px 0 0;
+    color: var(--muted);
+    max-width: 65ch;
+  }
+
+  /* Surfaces & Grids (single elevation, no nested cards) */
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
+  }
+
+  .panel + .panel { margin-top: 16px; }
+
+  .panel h2 {
+    font-size: 16px;
+    margin: 0 0 4px;
+    letter-spacing: -0.01em;
+  }
+
+  .panel h3 {
+    font-size: 14px;
+    margin: 18px 0 8px;
+    color: var(--text);
+  }
+
+  .sub {
+    color: var(--muted);
+    font-size: 13px;
+    margin: 0;
+  }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .grid-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  .metrics-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+
+  .metric {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px 18px;
+  }
+
+  .metric-val {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--text);
+  }
+
+  .metric-lbl {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 4px;
+  }
+
+  /* Controls */
+  label.field {
+    display: block;
+    margin-top: 14px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  label.field:first-child { margin-top: 0; }
+
+  input[type="text"], input[type="number"], input[type="time"], input[type="search"], select, textarea {
+    display: block;
+    width: 100%;
+    margin-top: 6px;
+    padding: 10px 12px;
+    min-height: 40px;
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    color-scheme: dark;
+  }
+  textarea { resize: vertical; min-height: 84px; line-height: 1.45; }
+
+  input[type="color"] {
+    width: 48px;
+    height: 40px;
+    padding: 2px;
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    margin-top: 6px;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 40px;
+    padding: 9px 16px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background 150ms cubic-bezier(0.16, 1, 0.3, 1), opacity 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .btn:hover { background: var(--accent-hover); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn.secondary { background: transparent; border-color: var(--border-strong); color: var(--text); }
+  .btn.secondary:hover { background: var(--surface-hover); }
+  .btn.danger { background: var(--red); color: #fff; }
+  .btn.danger:hover { opacity: 0.9; }
+  .btn.sm { min-height: 34px; padding: 6px 12px; font-size: 12px; }
+  .btn.block { width: 100%; }
+
+  .btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+    align-items: center;
+  }
+
+  .row-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  /* Filter Toolbar */
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 16px;
+  }
+
+  .seg-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+
+  .seg-btn {
+    background: transparent;
+    border: 0;
+    color: var(--muted);
+    padding: 7px 12px;
+    min-height: 34px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .seg-btn:hover { color: var(--text); }
+  .seg-btn.active { background: var(--accent); color: #fff; }
+
+  /* Command Center */
+  .cmd-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px;
+  }
+
+  .cmd-item {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px;
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1), background 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .cmd-item:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+  .cmd-item.selected { border-color: var(--accent); background: rgba(88, 101, 242, 0.1); }
+
+  .cmd-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .cmd-name {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .cmd-meta {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .cmd-desc {
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.4;
+    margin: 0;
+  }
+
+  .quick-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    gap: 10px;
+    margin-top: 14px;
+  }
+
+  .result-box {
+    margin-top: 16px;
+    padding: 16px;
+    background: var(--input);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+  }
+
+  .result-title {
+    font-size: 15px;
+    font-weight: 700;
+    margin: 0 0 8px;
+  }
+
+  .result-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.55;
+    font-size: 14px;
+  }
+
+  .result-text code {
+    font-family: var(--font-mono);
+    background: rgba(148, 163, 184, 0.14);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 12px;
+  }
+
+  .result-img {
+    display: block;
+    max-width: 100%;
+    max-height: 360px;
+    margin-top: 10px;
+    border-radius: var(--radius-sm);
+    object-fit: contain;
+    background: var(--bg);
+  }
+
+  .spoiler-btn {
+    display: inline-flex;
+    padding: 2px 8px;
+    background: #334155;
+    color: #334155;
+    border: 0;
+    border-radius: 4px;
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    transition: color 150ms, background 150ms;
+  }
+  .spoiler-btn.revealed {
+    background: rgba(148, 163, 184, 0.2);
+    color: var(--text);
+  }
+
+  /* Embed live preview */
+  .embed-preview {
+    background: #1a1f2e;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 14px 16px;
+    margin-top: 10px;
+  }
+  .embed-swatch-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-top: 6px;
+  }
+  .embed-title { font-weight: 700; font-size: 15px; margin: 0 0 6px; }
+  .embed-desc { white-space: pre-wrap; word-break: break-word; color: #e2e8f0; margin: 0; }
+  .embed-footer { font-size: 12px; color: var(--muted); margin-top: 10px; }
+
+  /* Lists & Rows */
+  .list-stack {
+    display: flex;
+    flex-direction: column;
+    margin-top: 10px;
+  }
+
+  .list-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .list-row:last-child { border-bottom: 0; }
+
+  .list-main {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .list-title {
+    font-weight: 600;
+    word-break: break-word;
+    white-space: pre-wrap;
+    margin: 0;
+  }
+
+  .list-meta {
+    font-size: 12px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+  }
+
+  .list-actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  /* Chat feed */
+  .feed {
+    height: 460px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px;
+    margin-top: 12px;
+  }
+
+  .msg {
+    display: flex;
+    gap: 12px;
+    padding: 8px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    touch-action: pan-y;
+    transition: background 150ms;
+  }
+  .msg:hover { background: rgba(148, 163, 184, 0.06); }
+  .msg.selected { background: var(--surface-hover); }
+
+  .msg > img {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    object-fit: cover;
+  }
+
+  .msg-body { flex: 1; min-width: 0; word-break: break-word; }
+  .msg-text { white-space: pre-wrap; margin-top: 2px; }
+  .msg-meta { font-size: 12px; color: var(--muted); margin-left: 8px; font-family: var(--font-mono); }
+  .quote { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+  .pic { display: block; max-width: 100%; max-height: 220px; border-radius: 8px; margin-top: 6px; }
+  .msg-body a { color: #38bdf8; display: inline-block; margin-top: 4px; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .chip-btn {
+    padding: 4px 10px;
+    min-height: 30px;
+    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    cursor: pointer;
+    color: var(--text);
+  }
+  .chip-btn.mine { border-color: var(--accent); background: rgba(88, 101, 242, 0.2); }
+  .chip-btn img { width: 18px; height: 18px; vertical-align: middle; }
+
+  .reply-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 10px;
+    padding: 8px 12px;
+    background: var(--surface-hover);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .stickers {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+    gap: 8px;
+    max-height: 200px;
+    overflow-y: auto;
+    margin-top: 10px;
+  }
+  .stickers button {
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px;
+    cursor: pointer;
+    font-size: 11px;
+  }
+  .stickers img { width: 100%; display: block; border-radius: 4px; }
+
+  /* Logs */
+  .log-box {
+    max-height: 440px;
+    overflow: auto;
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin-top: 12px;
+  }
+
+  .log-row { padding: 3px 0; border-bottom: 1px solid rgba(148, 163, 184, 0.06); }
+  .log-row:last-child { border-bottom: 0; }
+  .log-err { color: #fca5a5; }
+  .log-voice { color: #86efac; }
+  .log-sched { color: #fcd34d; }
+  .log-cmd { color: #a5b4fc; }
+
+  /* Empty state */
+  .empty {
+    padding: 20px 0;
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  .counter {
+    text-align: right;
+    font-size: 11px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    margin-top: 4px;
+  }
+
+  /* Modal & Toast */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 8, 14, 0.72);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 100;
+  }
+
+  .modal {
+    width: 100%;
+    max-width: 440px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    padding: 20px;
+  }
+  .modal h3 { margin: 0 0 8px; font-size: 16px; }
+  .modal p { margin: 0 0 12px; color: var(--muted); font-size: 13px; white-space: pre-wrap; }
+
+  #toast {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    max-width: 380px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    padding: 12px 16px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    font-weight: 600;
+    z-index: 120;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  }
+  #toast.err { border-color: var(--red); color: #fecaca; }
+
+  /* Check inline */
+  .check-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    font-size: 13px;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .check-line input { width: auto; min-height: auto; margin: 0; }
+
+  /* Responsive */
+  @media (max-width: 960px) {
+    .grid-split, .grid-2 { grid-template-columns: 1fr; }
+    .metrics-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
+  @media (max-width: 760px) {
+    .sidebar { display: none; }
+    .mobile-nav { display: flex; }
+    .topbar { padding: 12px 16px; }
+    .content { padding: 16px 14px 72px; }
+    .btn { min-height: 44px; }
+    .row-2 { grid-template-columns: 1fr; }
+    #toast { left: 16px; right: 16px; bottom: 16px; max-width: none; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+  }
 </style>
 </head>
 <body>
-<h1>AFK Bot</h1>
-<p class="muted"><span id="dot" class="dot"></span><span id="top">Loading...</span></p>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">AFK Bot</div>
+    <nav class="nav-list" id="sideNav"></nav>
+    <div class="sidebar-status">
+      <div class="status-line"><span id="sideDot" class="dot"></span><span id="sideState">Checking...</span></div>
+      <div id="sideMeta" style="margin-top:4px;font-family:var(--font-mono);"></div>
+    </div>
+  </aside>
 
-<nav>
-  <button data-tab="home" class="active">Home</button>
-  <button data-tab="chat">Chat</button>
-  <button data-tab="msg">Send</button>
-  <button data-tab="set">Settings</button>
-  <button data-tab="log">Logs</button>
-</nav>
+  <div class="main">
+    <header class="topbar">
+      <div class="topbar-title" id="topCrumb">Overview</div>
+      <div class="topbar-meta" id="topMeta">Connecting...</div>
+    </header>
+    <nav class="mobile-nav" id="mobileNav"></nav>
 
-<div class="card" data-page="set">
-  <h2>Bot profile</h2>
-  <label>Custom status <input id="statusText" maxlength="128" placeholder="AFK in Lounge"></label>
-  <label>Presence
-    <select id="presence"><option value="online">Online</option><option value="idle">Idle</option><option value="dnd">Do not disturb</option></select>
-  </label>
-  <button id="saveProfile">Save profile</button>
+    <main class="content">
+      <!-- OVERVIEW -->
+      <section data-page="home">
+        <div class="page-head">
+          <div>
+            <h1>Dashboard Overview</h1>
+            <p>Monitor voice status, launch your pinned commands in one click, and manage connected Discord servers.</p>
+          </div>
+          <button class="btn" id="jumpCommands">Open Command Center</button>
+        </div>
+
+        <div class="metrics-strip">
+          <div class="metric">
+            <div class="metric-val" id="mOnline">Offline</div>
+            <div class="metric-lbl" id="mPing">Discord connection</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val" id="mServers">0</div>
+            <div class="metric-lbl">Connected servers</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val" id="mCommands">0</div>
+            <div class="metric-lbl">Total commands run</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val" id="mAvailable">0</div>
+            <div class="metric-lbl">Available commands</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h2>Quick-Launch Commands</h2>
+              <p class="sub">Run your pinned commands right here — works offline too.</p>
+            </div>
+            <button class="btn secondary sm" id="quickJokeBtn">Tell a funny joke</button>
+          </div>
+          <div class="quick-grid" id="quickGrid"></div>
+          <div class="result-box" id="homeResult" hidden></div>
+        </div>
+
+        <div id="homeServers" style="margin-top:16px;"></div>
+      </section>
+
+      <!-- COMMAND CENTER -->
+      <section data-page="cmd" hidden>
+        <div class="page-head">
+          <div>
+            <h1>Command Center</h1>
+            <p>Browse and execute every bot command directly from the webpage. Preview results instantly or send them straight into a Discord channel.</p>
+          </div>
+        </div>
+
+        <div class="panel" style="margin-bottom:16px;">
+          <div class="row-2" style="grid-template-columns: minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr);">
+            <label class="field" style="margin-top:0;">Search commands
+              <input type="search" id="cmdSearch" placeholder="Search joke, trivia, roast, ship, password...">
+            </label>
+            <label class="field" style="margin-top:0;">Target server (for Send)
+              <select id="cmdGuild"></select>
+            </label>
+            <label class="field" style="margin-top:0;">Target channel (for Send)
+              <select id="cmdChannel"></select>
+            </label>
+          </div>
+          <div class="filter-bar" style="margin-top:14px;margin-bottom:0;">
+            <div class="seg-group" id="cmdCats"></div>
+          </div>
+        </div>
+
+        <div class="grid-split">
+          <div class="panel">
+            <h2 id="cmdGridHeading">All Commands</h2>
+            <p class="sub" id="cmdGridSub">Click any command to open its runner.</p>
+            <div class="cmd-grid" id="cmdGrid" style="margin-top:14px;"></div>
+          </div>
+
+          <div class="panel" id="cmdRunnerPanel" style="position:sticky;top:76px;">
+            <h2 id="runnerTitle">Select a command</h2>
+            <p class="sub" id="runnerDesc">Choose a command on the left to run it here or send it to Discord.</p>
+            <div id="runnerForm" style="margin-top:12px;"></div>
+            <div class="btn-row" id="runnerBtns" hidden>
+              <button class="btn" id="runnerPreview">Run Preview</button>
+              <button class="btn secondary" id="runnerSend">Send to Discord</button>
+              <button class="btn secondary sm" id="runnerPin">Pin</button>
+            </div>
+            <div class="result-box" id="runnerResult" hidden></div>
+            <div id="topCmdWrap" style="margin-top:18px;border-top:1px solid var(--border);padding-top:14px;">
+              <h3 style="margin:0 0 8px;">Most Used</h3>
+              <div id="topCmdList" class="sub">No commands run yet.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHAT -->
+      <section data-page="chat" hidden>
+        <div class="page-head">
+          <div>
+            <h1>Live Chat</h1>
+            <p>Read messages, swipe left to reply, tap to react, edit or delete bot messages, and export channel transcripts.</p>
+          </div>
+        </div>
+        <div id="chatServers"></div>
+      </section>
+
+      <!-- COMPOSE & EMBEDS -->
+      <section data-page="msg" hidden>
+        <div class="page-head">
+          <div>
+            <h1>Compose & Broadcast</h1>
+            <p>Send plain messages, schedule future posts, reuse saved snippets, or design rich Discord embeds with a live preview.</p>
+          </div>
+        </div>
+        <div id="msgServers"></div>
+      </section>
+
+      <!-- AUTOMATION -->
+      <section data-page="auto" hidden>
+        <div class="page-head">
+          <div>
+            <h1>Automation & Lists</h1>
+            <p>Create custom !trigger commands, manage auto-reactions, clear AFK statuses, and schedule reminders.</p>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-bottom:16px;">
+          <div class="panel">
+            <h2>Active AFK Users</h2>
+            <p class="sub">Users marked away via /afk in Discord.</p>
+            <div class="list-stack" id="afkList"></div>
+            <div class="btn-row">
+              <button class="btn secondary sm" id="clearAllAfk">Clear all AFK</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h2>Scheduled Reminders</h2>
+            <p class="sub">Upcoming reminders created via /remindme or below.</p>
+            <div class="list-stack" id="remList"></div>
+            <div id="remAddWrap" style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;"></div>
+          </div>
+        </div>
+
+        <div id="autoServers"></div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section data-page="set" hidden>
+        <div class="page-head">
+          <div>
+            <h1>Settings</h1>
+            <p>Configure bot presence, recurring reminders, disconnect alerts, daily voice schedules, and download config backups.</p>
+          </div>
+          <a class="btn secondary" href="/api/export-config" download="afk-bot-config.json">Export Backup (JSON)</a>
+        </div>
+
+        <div class="panel">
+          <h2>Bot Profile</h2>
+          <p class="sub">Update the custom status text and online presence displayed in Discord.</p>
+          <div class="row-2" style="margin-top:12px;">
+            <label class="field" style="margin-top:0;">Custom status
+              <input type="text" id="statusText" maxlength="128" placeholder="AFK in Lounge">
+            </label>
+            <label class="field" style="margin-top:0;">Presence
+              <select id="presence">
+                <option value="online">Online</option>
+                <option value="idle">Idle</option>
+                <option value="dnd">Do not disturb</option>
+              </select>
+            </label>
+          </div>
+          <div class="btn-row">
+            <button class="btn" id="saveProfile">Save profile</button>
+          </div>
+        </div>
+
+        <div id="setServers" style="margin-top:16px;"></div>
+      </section>
+
+      <!-- LOGS -->
+      <section data-page="log" hidden>
+        <div class="page-head">
+          <div>
+            <h1>Logs & Inbox</h1>
+            <p>Filter live bot activity, inspect errors, and read DMs or mentions sent to the bot.</p>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <h2>Activity Logs</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn secondary sm" id="copyLogs">Copy logs</button>
+              <button class="btn danger sm" id="clearLogs">Clear logs</button>
+            </div>
+          </div>
+          <div class="filter-bar" style="margin-top:12px;margin-bottom:0;">
+            <input type="search" id="logSearch" placeholder="Filter log entries..." style="max-width:260px;margin-top:0;">
+            <div class="seg-group" id="logLevels"></div>
+          </div>
+          <div class="log-box" id="logs"></div>
+        </div>
+
+        <div class="panel">
+          <h2>Messages Sent to the Bot</h2>
+          <p class="sub">Recent DMs and mentions captured automatically.</p>
+          <div class="list-stack" id="inbox"></div>
+        </div>
+      </section>
+    </main>
+  </div>
 </div>
 
-<div id="servers"></div>
-
-<div class="card" data-page="log">
-  <h2>Recent logs</h2>
-  <pre id="logs"></pre>
-  <button id="copy" class="gray">Copy logs</button>
+<div id="modalRoot" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true">
+    <h3 id="modalTitle"></h3>
+    <p id="modalDesc"></p>
+    <div id="modalExtra"></div>
+    <div class="btn-row" style="justify-content:flex-end;">
+      <button class="btn secondary sm" id="modalCancel">Cancel</button>
+      <button class="btn sm" id="modalOk">Confirm</button>
+    </div>
+  </div>
 </div>
 
-<div class="card" data-page="log">
-  <h2>Messages sent to the bot</h2>
-  <div id="inbox"></div>
-</div>
 <div id="toast" role="status" hidden></div>
 
 <script>
 const $ = id => document.getElementById(id);
-const cards = new Map();
+const NAV_ITEMS = [
+  ['home', 'Overview'],
+  ['cmd', 'Commands'],
+  ['chat', 'Chat'],
+  ['msg', 'Compose'],
+  ['auto', 'Automation'],
+  ['set', 'Settings'],
+  ['log', 'Logs'],
+];
+const CATEGORIES = [
+  ['all', 'All'],
+  ['pinned', 'Pinned'],
+  ['comedy', 'Comedy'],
+  ['games', 'Games'],
+  ['social', 'Social'],
+  ['text', 'Text'],
+  ['animals', 'Animals'],
+  ['tools', 'Tools'],
+  ['info', 'Info'],
+];
+const LOG_LEVELS = [['all', 'All'], ['error', 'Errors'], ['voice', 'Voice'], ['schedule', 'Schedule'], ['command', 'Commands']];
+const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+const EMBED_SWATCHES = ['#5865f2', '#22c55e', '#f59e0b', '#ef4444', '#ec4899', '#06b6d4'];
+
+let state = { online: false, guilds: [], logs: [], inbox: [], away: [], reminders: [], favorites: [], stats: {} };
+let catalog = [];
+let tab = 'home';
+let cmdCategory = 'all';
+let selectedCmd = 'joke';
+let logLevel = 'all';
 let toastTimer;
+const serverViews = new Map();
+const chats = [];
 
 function el(tag, props, ...children) {
-  const e = Object.assign(document.createElement(tag), props);
-  e.append(...children);
+  const e = document.createElement(tag);
+  if (props) {
+    for (const [k, v] of Object.entries(props)) {
+      if (k === 'className') e.className = v;
+      else if (k === 'textContent') e.textContent = v;
+      else if (k === 'dataset') Object.assign(e.dataset, v);
+      else if (k.startsWith('on') && typeof v === 'function') e[k] = v;
+      else if (v !== undefined && v !== null) e[k] = v;
+    }
+  }
+  for (const child of children) {
+    if (child !== null && child !== undefined && child !== false) e.append(child);
+  }
   return e;
 }
-const field = (name, input) => el('label', {}, name, input);
 
-function toast(text) {
-  $('toast').textContent = text;
-  $('toast').hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').hidden = true, 3000);
-}
-
-// Fill a dropdown or input, unless the user is changing it
-function fill(input, value, channels, empty) {
-  if (input.dataset.edited || document.activeElement === input) return;
-  if (channels) {
-    input.replaceChildren(...(empty ? [new Option(empty, '')] : []),
-      ...channels.map(c => new Option(c.name, c.id)));
-    if (!value && !empty) return;
-  }
-  input.value = value;
-}
-
+const field = (label, input) => el('label', { className: 'field' }, label, input);
 const edited = input => { input.oninput = () => input.dataset.edited = '1'; return input; };
 const clean = (...inputs) => inputs.forEach(i => delete i.dataset.edited);
 
-let tab = 'home';
-function showTab(name) {
-  tab = name;
-  if (name === 'chat') setTimeout(() => { for (const c of chats) { delete c.feed.dataset.key; } poll(); });
-  for (const p of document.querySelectorAll('[data-page]')) p.hidden = p.dataset.page !== tab;
-  for (const n of document.querySelectorAll('nav button')) n.classList.toggle('active', n.dataset.tab === tab);
+function safeUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : '';
+  } catch { return ''; }
 }
 
-// Browser storage can be unavailable, so drafts are optional
+function toast(text, isErr = false) {
+  const t = $('toast');
+  t.textContent = text;
+  t.className = isErr ? 'err' : '';
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.hidden = true, 3200);
+}
+
+// In-page modal replacing confirm()/prompt() for sandboxed iframes
+function askConfirm(title, desc, confirmLabel = 'Confirm', danger = false) {
+  return new Promise(resolve => {
+    $('modalTitle').textContent = title;
+    $('modalDesc').textContent = desc;
+    $('modalExtra').replaceChildren();
+    $('modalOk').textContent = confirmLabel;
+    $('modalOk').className = 'btn sm' + (danger ? ' danger' : '');
+    $('modalRoot').hidden = false;
+    const done = val => { $('modalRoot').hidden = true; resolve(val); };
+    $('modalCancel').onclick = () => done(false);
+    $('modalOk').onclick = () => done(true);
+    $('modalOk').focus();
+  });
+}
+
+function askInput(title, desc, placeholder = '', initial = '') {
+  return new Promise(resolve => {
+    const input = el('input', { type: 'text', value: initial, placeholder });
+    $('modalTitle').textContent = title;
+    $('modalDesc').textContent = desc;
+    $('modalExtra').replaceChildren(input);
+    $('modalOk').textContent = 'Save';
+    $('modalOk').className = 'btn sm';
+    $('modalRoot').hidden = false;
+    const done = val => { $('modalRoot').hidden = true; resolve(val); };
+    $('modalCancel').onclick = () => done(null);
+    $('modalOk').onclick = () => done(input.value);
+    input.onkeydown = e => { if (e.key === 'Enter') done(input.value); if (e.key === 'Escape') done(null); };
+    input.focus();
+  });
+}
+
 const draft = {
   get: k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
 };
 
-const button = (text, className, run) => el('button', { textContent: text, className, onclick: run });
-
-function makeCard(id) {
-  const f = {
-    info: el('p', { className: 'muted' }), tiles: el('div', { className: 'tiles' }), members: el('p', { className: 'muted' }),
-    voice: edited(el('select')), alerts: edited(el('select')), reminder: edited(el('select')),
-    reminderText: edited(el('textarea', { rows: 4, maxLength: 2000 })),
-    every: edited(el('select')), joinAt: edited(el('input', { type: 'time' })),
-    leaveAt: edited(el('input', { type: 'time' })),
-    sayTo: edited(el('select')), sayText: el('textarea', { rows: 3, maxLength: 2000, placeholder: 'Type a message' }),
-    count: el('p', { className: 'count' }), minutes: el('input', { type: 'number', min: 1, max: 10080, value: 10 }),
-    presets: el('div'), queue: el('div'), history: el('div'),
-    titles: [],
-  };
-  Object.assign(f, {
-    inbox: edited(el('select')), rules: el('div'), emoji: el('input', { placeholder: '🔥' }),
-    word: el('input', { placeholder: 'Any message' }), where: edited(el('select')),
-  });
-  for (const n of [1, 2, 3, 6, 12]) f.every.add(new Option(n === 1 ? 'Every hour' : `Every ${n} hours`, n));
-
-  // The message stays in the box after sending, until you change or clear it
-  const counted = () => f.count.textContent = `${f.sayText.value.length} / 2000`;
-  const setText = text => { f.sayText.value = text; draft.set('msg' + id, text); counted(); };
-  f.sayText.oninput = () => setText(f.sayText.value);
-  setText(draft.get('msg' + id));
-  f.use = setText;
-
-  const message = () => ({ guildId: id, channelId: f.sayTo.value, text: f.sayText.value });
-  const settingKeys = ['alerts', 'inbox', 'reminder', 'reminderText', 'every', 'joinAt', 'leaveAt'];
-  const saveSettings = async () => {
-    const changes = Object.fromEntries(settingKeys.map(k => [k, f[k].value]));
-    if (await act('settings', { guildId: id, changes }, 'Settings saved')) {
-      clean(...settingKeys.map(k => f[k]));
-      refresh();
-    }
-  };
-  const page = (name, ...children) => {
-    const title = el('h2');
-    f.titles.push(title);
-    const c = el('div', { className: 'card' }, title, ...children);
-    c.dataset.page = name;
-    return c;
-  };
-  $('servers').append(
-    page('home', f.info, f.tiles, f.members,
-      field('Voice channel', f.voice),
-      el('div', { className: 'row' },
-        button('Join', '', async () => { if (await act('join', { guildId: id, channelId: f.voice.value }, 'Joined')) clean(f.voice); }),
-        button('Rejoin', 'gray', () => act('rejoin', { guildId: id }, 'Reconnected')),
-        button('Leave', 'red', () => confirm('Leave the voice channel?') && act('leave', { guildId: id }, 'Left')))),
-    page('msg', field('Channel', f.sayTo), field('Message', f.sayText), f.count,
-      el('div', { className: 'row' },
-        button('Send', '', () => act('say', message(), 'Sent')),
-        button('Save', 'gray', () => act('preset', message(), 'Message saved')),
-        button('Clear', 'gray', () => setText(''))),
-      field('Or send later (minutes from now)', f.minutes),
-      button('Send later', 'gray', () => act('later', { ...message(), minutes: Number(f.minutes.value) }, 'Scheduled')),
-      el('label', {}, 'Saved messages'), f.presets,
-      el('label', {}, 'Waiting to send'), f.queue,
-      el('label', {}, 'Recently sent'), f.history),
-    page('set', field('Reminder channel', f.reminder),
-      field('Reminder message (put --- on its own line between messages to pick one at random)', f.reminderText),
-      field('How often', f.every),
-      field('Disconnect alerts channel', f.alerts),
-      field('Copy messages sent to the bot into', f.inbox),
-      el('div', { className: 'row' }, field('Daily join', f.joinAt), field('Daily leave', f.leaveAt)),
-      button('Save settings', '', saveSettings),
-      button('Send reminder now', 'gray', () => act('remindnow', { guildId: id }, 'Reminder sent'))),
-    page('set', el('label', {}, 'Auto react rules'), f.rules,
-      field('Emoji', f.emoji), field('Only if the message contains', f.word), field('Only in channel', f.where),
-      button('Add rule', '', () => act('autoreact', { guildId: id, emoji: f.emoji.value, word: f.word.value, channelId: f.where.value }, 'Rule added')),
-      button('Remove all rules', 'red', () => confirm('Remove all auto react rules?') && act('autoreact', { guildId: id, clear: true }, 'Removed'))));
-  makeChat(id, f, page);
-  cards.set(id, f);
-  showTab(tab);
-  return f;
+function copyText(text) {
+  if (!navigator.clipboard) return toast('Clipboard unavailable', true);
+  navigator.clipboard.writeText(text).then(() => toast('Copied'), () => toast('Could not copy', true));
 }
 
-const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
-const chats = [];
+// Render **bold**, `code`, and ||spoiler|| safely without innerHTML
+function appendFormatted(container, rawText) {
+  const text = String(rawText || '');
+  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\|\|[^|]+\|\|)/g;
+  let last = 0;
+  let m;
+  while ((m = regex.exec(text)) !== null) {
+    if (m.index > last) container.append(text.slice(last, m.index));
+    const tok = m[0];
+    if (tok.startsWith('**')) {
+      container.append(el('strong', { textContent: tok.slice(2, -2) }));
+    } else if (tok.startsWith('`')) {
+      container.append(el('code', { textContent: tok.slice(1, -1) }));
+    } else if (tok.startsWith('||')) {
+      const btn = el('button', {
+        type: 'button',
+        className: 'spoiler-btn',
+        title: 'Click to reveal',
+        textContent: tok.slice(2, -2),
+        onclick: () => btn.classList.toggle('revealed'),
+      });
+      container.append(btn);
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) container.append(text.slice(last));
+}
 
-function makeChat(id, f, page) {
+function renderResultCard(box, result, onRetry, onSend) {
+  box.hidden = false;
+  const header = el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;' },
+    el('div', { className: 'result-title', style: 'margin:0;', textContent: result.embed?.title || result.title || `/${result.name}` }),
+    el('span', { className: 'cmd-meta', textContent: result.source || `/${result.name}` })
+  );
+
+  const body = el('div', { className: 'result-text' });
+  const mainText = result.embed?.description || result.text || '';
+  appendFormatted(body, mainText);
+
+  const extras = [];
+  if (result.embed?.fields?.length) {
+    for (const f of result.embed.fields) {
+      const line = el('div', { style: 'margin-top:8px;' },
+        el('div', { className: 'cmd-meta', textContent: f.name }),
+        el('div', { textContent: f.value })
+      );
+      extras.push(line);
+    }
+  }
+  if (result.reveal) {
+    const rev = el('button', {
+      type: 'button',
+      className: 'btn secondary sm',
+      style: 'margin-top:10px;',
+      textContent: 'Reveal answer',
+      onclick: () => { rev.textContent = 'Answer: ' + result.reveal; rev.disabled = true; },
+    });
+    extras.push(rev);
+  }
+  const imgSrc = safeUrl(result.embed?.image);
+  if (imgSrc) {
+    const img = el('img', {
+      className: 'result-img',
+      src: imgSrc,
+      alt: result.title || result.name,
+      referrerPolicy: 'no-referrer',
+    });
+    img.onerror = () => {
+      img.replaceWith(el('p', { className: 'sub', style: 'margin-top:8px;', textContent: 'Image could not load in preview. Try running again or sending to Discord.' }));
+    };
+    extras.push(img);
+  }
+  const linkHref = safeUrl(result.embed?.url);
+  if (linkHref) {
+    extras.push(el('a', { href: linkHref, target: '_blank', rel: 'noopener noreferrer', style: 'display:inline-block;margin-top:8px;color:#38bdf8;font-size:12px;', textContent: 'Open source post' }));
+  }
+
+  const actions = el('div', { className: 'btn-row' },
+    el('button', { type: 'button', className: 'btn secondary sm', textContent: 'Copy text', onclick: () => copyText(result.text || mainText) }),
+    onRetry ? el('button', { type: 'button', className: 'btn secondary sm', textContent: 'Run again', onclick: onRetry }) : null,
+    onSend && state.online ? el('button', { type: 'button', className: 'btn sm', textContent: 'Send to Discord', onclick: onSend }) : null
+  );
+
+  box.replaceChildren(header, body, ...extras, actions);
+}
+
+// Navigation
+function buildNav() {
+  for (const [id, label] of NAV_ITEMS) {
+    $('sideNav').append(el('button', { type: 'button', className: 'nav-btn', dataset: { tab: id }, textContent: label, onclick: () => showTab(id) }));
+    $('mobileNav').append(el('button', { type: 'button', className: 'nav-btn', dataset: { tab: id }, textContent: label, onclick: () => showTab(id) }));
+  }
+}
+
+function showTab(name) {
+  tab = name;
+  for (const sec of document.querySelectorAll('section[data-page]')) sec.hidden = sec.dataset.page !== name;
+  for (const b of document.querySelectorAll('[data-tab]')) b.classList.toggle('active', b.dataset.tab === name);
+  const found = NAV_ITEMS.find(x => x[0] === name);
+  $('topCrumb').textContent = found ? found[1] : 'Overview';
+  if (name === 'chat') setTimeout(() => { for (const c of chats) delete c.feed.dataset.key; poll(); });
+}
+
+function fillSelect(input, value, items, emptyLabel) {
+  if (input.dataset.edited || document.activeElement === input) return;
+  if (items) {
+    const opts = [];
+    if (emptyLabel !== undefined) opts.push(new Option(emptyLabel, ''));
+    for (const it of items) opts.push(new Option(it.name, it.id));
+    input.replaceChildren(...opts);
+  }
+  if (value !== undefined) input.value = value;
+}
+
+function fillInput(input, value) {
+  if (input.dataset.edited || document.activeElement === input) return;
+  input.value = value ?? '';
+}
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  const data = await res.json().catch(() => ({ error: 'Unexpected server response' }));
+  if (!res.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+async function act(action, body, doneMsg) {
+  toast('Working...');
+  try {
+    const data = await api('/api/' + action, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    render(data);
+    if (doneMsg) toast(doneMsg);
+    return true;
+  } catch (e) {
+    toast(e.message, true);
+    return false;
+  }
+}
+
+// Command Center
+function buildCatFilters() {
+  const wrap = $('cmdCats');
+  wrap.replaceChildren(...CATEGORIES.map(([key, label]) =>
+    el('button', {
+      type: 'button',
+      className: 'seg-btn' + (cmdCategory === key ? ' active' : ''),
+      textContent: label,
+      onclick: () => { cmdCategory = key; buildCatFilters(); renderCmdGrid(); },
+    })
+  ));
+}
+
+function getSelectedSpec() {
+  return catalog.find(c => c.name === selectedCmd) || catalog[0] || null;
+}
+
+function renderCmdGrid() {
+  const q = ($('cmdSearch').value || '').toLowerCase().trim();
+  const favs = state.favorites || [];
+  const filtered = catalog.filter(c => {
+    if (cmdCategory === 'pinned' && !favs.includes(c.name)) return false;
+    if (cmdCategory !== 'all' && cmdCategory !== 'pinned' && c.category !== cmdCategory) return false;
+    if (q && !c.name.includes(q) && !c.label.toLowerCase().includes(q) && !c.description.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const catLabel = CATEGORIES.find(x => x[0] === cmdCategory)?.[1] || 'All';
+  $('cmdGridHeading').textContent = `${catLabel} Commands (${filtered.length})`;
+
+  if (!filtered.length) {
+    $('cmdGrid').replaceChildren(el('p', { className: 'empty', textContent: 'No commands match that filter.' }));
+    return;
+  }
+
+  $('cmdGrid').replaceChildren(...filtered.map(c => {
+    const pinned = favs.includes(c.name);
+    return el('button', {
+      type: 'button',
+      className: 'cmd-item' + (c.name === selectedCmd ? ' selected' : ''),
+      onclick: () => {
+        selectedCmd = c.name;
+        renderCmdGrid();
+        renderRunner();
+        if (!c.options.length && !c.discordOnly) runSelectedCommand('preview');
+      },
+    },
+      el('div', { className: 'cmd-head' },
+        el('span', { className: 'cmd-name', textContent: '/' + c.name }),
+        el('span', { className: 'cmd-meta', textContent: pinned ? 'Pinned' : c.category })
+      ),
+      el('p', { className: 'cmd-desc', textContent: c.description })
+    );
+  }));
+}
+
+let runnerInputs = {};
+function renderRunner() {
+  const spec = getSelectedSpec();
+  if (!spec) return;
+  $('runnerTitle').textContent = `/${spec.name}`;
+  $('runnerDesc').textContent = spec.description + (spec.discordOnly ? ' (Runs directly in Discord slash commands.)' : '');
+  runnerInputs = {};
+  const form = $('runnerForm');
+  form.replaceChildren();
+
+  if (spec.discordOnly) {
+    form.append(el('p', { className: 'sub', textContent: `Use /${spec.name} inside your Discord server. Manage saved AFK users and reminders in the Automation tab.` }));
+    $('runnerBtns').hidden = true;
+    $('runnerResult').hidden = true;
+    return;
+  }
+
+  for (const opt of spec.options) {
+    let input;
+    if (opt.type === 'choice') {
+      input = el('select');
+      for (const ch of opt.choices) input.add(new Option(ch.name, ch.value));
+    } else if (opt.type === 'integer') {
+      input = el('input', { type: 'number', min: opt.min ?? 1, max: opt.max ?? 1000, placeholder: opt.description });
+      if (spec.name === 'dice') input.value = '6';
+      if (spec.name === 'password') input.value = '20';
+    } else {
+      input = el('input', { type: 'text', maxLength: opt.maxLength || 200, placeholder: opt.description });
+    }
+    runnerInputs[opt.name] = input;
+    form.append(field(opt.name + (opt.required ? ' *' : ''), input));
+  }
+
+  const pinned = (state.favorites || []).includes(spec.name);
+  $('runnerPin').textContent = pinned ? 'Unpin' : 'Pin';
+  $('runnerBtns').hidden = false;
+  $('runnerSend').disabled = !state.online || !$('cmdChannel').value;
+}
+
+async function runSelectedCommand(mode, overrideName, overrideArgs, targetBox) {
+  const name = overrideName || selectedCmd;
+  const args = overrideArgs || Object.fromEntries(Object.entries(runnerInputs).map(([k, i]) => [k, i.value]));
+  const box = targetBox || $('runnerResult');
+  toast(mode === 'send' ? `Sending /${name}...` : `Running /${name}...`);
+  try {
+    const body = { name, args, mode };
+    if (mode === 'send') {
+      body.guildId = $('cmdGuild').value;
+      body.channelId = $('cmdChannel').value;
+    }
+    const data = await api('/api/command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (data.status) render(data.status);
+    renderResultCard(
+      box,
+      data.result,
+      () => runSelectedCommand('preview', name, args, box),
+      () => runSelectedCommand('send', name, args, box)
+    );
+    toast(mode === 'send' ? `Sent /${name} to Discord` : `/${name} ready`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function renderQuickGrid() {
+  const favs = state.favorites || [];
+  const items = favs.map(n => catalog.find(c => c.name === n)).filter(Boolean);
+  if (!items.length) {
+    $('quickGrid').replaceChildren(el('p', { className: 'empty', textContent: 'Pin commands in the Command Center for quick access here.' }));
+    return;
+  }
+  $('quickGrid').replaceChildren(...items.map(c =>
+    el('button', {
+      type: 'button',
+      className: 'cmd-item',
+      onclick: () => {
+        if (c.options.some(o => o.required)) {
+          selectedCmd = c.name;
+          showTab('cmd');
+          renderCmdGrid();
+          renderRunner();
+        } else {
+          runSelectedCommand('preview', c.name, {}, $('homeResult'));
+        }
+      },
+    },
+      el('div', { className: 'cmd-head' },
+        el('span', { className: 'cmd-name', textContent: '/' + c.name }),
+        el('span', { className: 'cmd-meta', textContent: c.options.some(o => o.required) ? 'Open' : 'Run' })
+      ),
+      el('p', { className: 'cmd-desc', textContent: c.description })
+    )
+  ));
+}
+
+function renderCmdTargets() {
+  const gSel = $('cmdGuild');
+  const cSel = $('cmdChannel');
+  const guilds = state.guilds || [];
+  if (!guilds.length) {
+    gSel.replaceChildren(new Option('Bot offline', ''));
+    cSel.replaceChildren(new Option('Connect bot to send', ''));
+    $('runnerSend').disabled = true;
+    return;
+  }
+  const prevG = gSel.value;
+  gSel.replaceChildren(...guilds.map(g => new Option(g.name, g.id)));
+  if (guilds.some(g => g.id === prevG)) gSel.value = prevG;
+  const activeG = guilds.find(g => g.id === gSel.value) || guilds[0];
+  const prevC = cSel.value;
+  cSel.replaceChildren(...activeG.text.map(c => new Option('#' + c.name, c.id)));
+  if (activeG.text.some(c => c.id === prevC)) cSel.value = prevC;
+  $('runnerSend').disabled = !state.online || !cSel.value;
+}
+
+// Per-server UI builder across Overview, Chat, Compose, Automation, Settings
+function makeServerViews(id) {
+  const v = {
+    titles: [],
+    homeInfo: el('p', { className: 'sub' }),
+    homeMembers: el('p', { className: 'sub', style: 'margin-top:6px;' }),
+    voice: edited(el('select')),
+    // Compose
+    sayTo: edited(el('select')),
+    sayText: el('textarea', { rows: 4, maxLength: 2000, placeholder: 'Type a message to post as the bot...' }),
+    sayCount: el('div', { className: 'counter' }),
+    minutes: el('input', { type: 'number', min: 1, max: 10080, value: '15' }),
+    presets: el('div', { className: 'list-stack' }),
+    queue: el('div', { className: 'list-stack' }),
+    history: el('div', { className: 'list-stack' }),
+    // Embed builder
+    embTo: edited(el('select')),
+    embTitle: el('input', { type: 'text', maxLength: 256, placeholder: 'Announcement title' }),
+    embDesc: el('textarea', { rows: 4, maxLength: 4000, placeholder: 'Write the main embed content...' }),
+    embFooter: el('input', { type: 'text', maxLength: 500, placeholder: 'Optional footer text' }),
+    embColor: el('input', { type: 'color', value: '#5865f2' }),
+    embTs: el('input', { type: 'checkbox', checked: true }),
+    embPrevTitle: el('div', { className: 'embed-title', textContent: 'Announcement title' }),
+    embPrevDesc: el('p', { className: 'embed-desc', textContent: 'Your live Discord embed preview will appear here.' }),
+    embPrevFooter: el('div', { className: 'embed-footer' }),
+    embPreview: el('div', { className: 'embed-preview' }),
+    // Automation
+    ccTrigger: el('input', { type: 'text', maxLength: 40, placeholder: '!rules' }),
+    ccResponse: el('textarea', { rows: 2, maxLength: 1000, placeholder: 'Hey {user}, check out #rules!' }),
+    ccExact: el('input', { type: 'checkbox', checked: true }),
+    ccList: el('div', { className: 'list-stack' }),
+    arEmoji: el('input', { type: 'text', placeholder: '🔥' }),
+    arWord: el('input', { type: 'text', placeholder: 'Any message' }),
+    arWhere: edited(el('select')),
+    arList: el('div', { className: 'list-stack' }),
+    // Settings
+    reminder: edited(el('select')),
+    reminderText: edited(el('textarea', { rows: 4, maxLength: 2000 })),
+    every: edited(el('select')),
+    alerts: edited(el('select')),
+    inbox: edited(el('select')),
+    joinAt: edited(el('input', { type: 'time' })),
+    leaveAt: edited(el('input', { type: 'time' })),
+  };
+  for (const n of [1, 2, 3, 6, 12]) v.every.add(new Option(n === 1 ? 'Every hour' : `Every ${n} hours`, n));
+
+  const panelWithTitle = (...children) => {
+    const h = el('h2');
+    v.titles.push(h);
+    return el('div', { className: 'panel' }, h, ...children);
+  };
+
+  // Draft persistence for Compose message
+  const updateCount = () => v.sayCount.textContent = `${v.sayText.value.length} / 2000`;
+  const setDraft = text => { v.sayText.value = text; draft.set('msg' + id, text); updateCount(); };
+  v.sayText.oninput = () => setDraft(v.sayText.value);
+  setDraft(draft.get('msg' + id));
+  v.useDraft = setDraft;
+
+  // Live embed preview sync
+  const syncEmbed = () => {
+    v.embPrevTitle.textContent = v.embTitle.value || 'Untitled Embed';
+    v.embPrevDesc.textContent = v.embDesc.value || 'Write a description to preview it here.';
+    v.embPrevFooter.textContent = [v.embFooter.value, v.embTs.checked ? new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''].filter(Boolean).join(' · ');
+    v.embPreview.style.borderTop = `3px solid ${v.embColor.value}`;
+  };
+  [v.embTitle, v.embDesc, v.embFooter, v.embColor, v.embTs].forEach(i => i.oninput = syncEmbed);
+  syncEmbed();
+
+  // Overview card
+  $('homeServers').append(panelWithTitle(
+    v.homeInfo,
+    v.homeMembers,
+    field('Voice channel', v.voice),
+    el('div', { className: 'btn-row' },
+      el('button', { type: 'button', className: 'btn', textContent: 'Join', onclick: async () => { if (await act('join', { guildId: id, channelId: v.voice.value }, 'Joined voice')) clean(v.voice); } }),
+      el('button', { type: 'button', className: 'btn secondary', textContent: 'Rejoin', onclick: () => act('rejoin', { guildId: id }, 'Reconnected') }),
+      el('button', { type: 'button', className: 'btn danger', textContent: 'Leave', onclick: async () => { if (await askConfirm('Leave voice channel?', 'The bot will disconnect and pause auto-rejoin.', 'Leave', true)) act('leave', { guildId: id }, 'Left voice'); } })
+    )
+  ));
+
+  // Compose & Embed Builder
+  const msgPayload = () => ({ guildId: id, channelId: v.sayTo.value, text: v.sayText.value });
+  const plainPanel = el('div', { className: 'panel' },
+    el('h2', { textContent: 'Send Message' }),
+    field('Channel', v.sayTo),
+    field('Message', v.sayText),
+    v.sayCount,
+    el('div', { className: 'btn-row' },
+      el('button', { type: 'button', className: 'btn', textContent: 'Send now', onclick: () => act('say', msgPayload(), 'Sent') }),
+      el('button', { type: 'button', className: 'btn secondary', textContent: 'Save snippet', onclick: () => act('preset', msgPayload(), 'Snippet saved') }),
+      el('button', { type: 'button', className: 'btn secondary', textContent: 'Clear', onclick: () => setDraft('') })
+    ),
+    el('div', { className: 'row-2', style: 'margin-top:16px;align-items:end;' },
+      field('Schedule delay (minutes)', v.minutes),
+      el('button', { type: 'button', className: 'btn secondary', textContent: 'Schedule post', onclick: () => act('later', { ...msgPayload(), minutes: Number(v.minutes.value) }, 'Scheduled') })
+    )
+  );
+
+  const swatchRow = el('div', { className: 'embed-swatch-row' }, v.embColor,
+    ...EMBED_SWATCHES.map(hex => el('button', {
+      type: 'button',
+      title: hex,
+      style: `width:26px;height:26px;border-radius:6px;border:1px solid var(--border-strong);background:${hex};cursor:pointer;padding:0;`,
+      onclick: () => { v.embColor.value = hex; syncEmbed(); },
+    }))
+  );
+  v.embPreview.append(v.embPrevTitle, v.embPrevDesc, v.embPrevFooter);
+
+  const embedPanel = el('div', { className: 'panel' },
+    el('h2', { textContent: 'Embed Builder' }),
+    el('p', { className: 'sub', textContent: 'Create clean formatted announcements with a live preview.' }),
+    field('Channel', v.embTo),
+    field('Title', v.embTitle),
+    field('Description', v.embDesc),
+    field('Footer', v.embFooter),
+    el('label', { className: 'field' }, 'Accent color', swatchRow),
+    el('label', { className: 'check-line' }, v.embTs, 'Include timestamp'),
+    el('h3', { textContent: 'Preview' }),
+    v.embPreview,
+    el('div', { className: 'btn-row' },
+      el('button', { type: 'button', className: 'btn', textContent: 'Send embed', onclick: () => act('broadcast', {
+        guildId: id,
+        channelId: v.embTo.value,
+        title: v.embTitle.value,
+        description: v.embDesc.value,
+        footer: v.embFooter.value,
+        color: v.embColor.value,
+        timestamp: v.embTs.checked,
+      }, 'Embed sent') })
+    )
+  );
+
+  const listsPanel = panelWithTitle(
+    el('h3', { style: 'margin-top:12px;', textContent: 'Saved Snippets' }), v.presets,
+    el('h3', { textContent: 'Scheduled Queue' }), v.queue,
+    el('h3', { textContent: 'Recently Sent' }), v.history
+  );
+  $('msgServers').append(el('div', { className: 'grid-2', style: 'margin-bottom:16px;' }, plainPanel, embedPanel), listsPanel);
+
+  // Automation panel
+  $('autoServers').append(el('div', { className: 'grid-2', style: 'margin-bottom:16px;' },
+    panelWithTitle(
+      el('p', { className: 'sub', textContent: 'Custom auto-reply commands. Use {user} and {server} placeholders.' }),
+      v.ccList,
+      field('Trigger (e.g. !rules)', v.ccTrigger),
+      field('Response', v.ccResponse),
+      el('label', { className: 'check-line' }, v.ccExact, 'Match exact command prefix'),
+      el('div', { className: 'btn-row' },
+        el('button', { type: 'button', className: 'btn', textContent: 'Add command', onclick: async () => {
+          if (await act('custom-command', { guildId: id, trigger: v.ccTrigger.value, response: v.ccResponse.value, exact: v.ccExact.checked }, 'Custom command added')) {
+            v.ccTrigger.value = ''; v.ccResponse.value = '';
+          }
+        } })
+      )
+    ),
+    el('div', { className: 'panel' },
+      el('h2', { textContent: 'Auto-React Rules' }),
+      el('p', { className: 'sub', textContent: 'Automatically react with an emoji when messages match.' }),
+      v.arList,
+      field('Emoji', v.arEmoji),
+      field('Only if message contains', v.arWord),
+      field('Only in channel', v.arWhere),
+      el('div', { className: 'btn-row' },
+        el('button', { type: 'button', className: 'btn', textContent: 'Add rule', onclick: () => act('autoreact', { guildId: id, emoji: v.arEmoji.value, word: v.arWord.value, channelId: v.arWhere.value }, 'Rule added') }),
+        el('button', { type: 'button', className: 'btn danger sm', textContent: 'Remove all', onclick: async () => {
+          if (await askConfirm('Remove all auto-react rules?', 'This clears every reaction rule for this server.', 'Remove all', true)) {
+            act('autoreact', { guildId: id, clear: true }, 'Cleared rules');
+          }
+        } })
+      )
+    )
+  ));
+
+  // Settings panel
+  const settingKeys = ['alerts', 'inbox', 'reminder', 'reminderText', 'every', 'joinAt', 'leaveAt'];
+  $('setServers').append(panelWithTitle(
+    el('div', { className: 'row-2', style: 'margin-top:12px;' },
+      field('Reminder channel', v.reminder),
+      field('Interval', v.every)
+    ),
+    field('Reminder message (separate random messages with --- on its own line)', v.reminderText),
+    el('div', { className: 'row-2' },
+      field('Disconnect alerts channel', v.alerts),
+      field('Copy DMs & mentions into', v.inbox)
+    ),
+    el('div', { className: 'row-2' },
+      field('Daily join time', v.joinAt),
+      field('Daily leave time', v.leaveAt)
+    ),
+    el('div', { className: 'btn-row' },
+      el('button', { type: 'button', className: 'btn', textContent: 'Save settings', onclick: async () => {
+        const changes = Object.fromEntries(settingKeys.map(k => [k, v[k].value]));
+        if (await act('settings', { guildId: id, changes }, 'Settings saved')) clean(...settingKeys.map(k => v[k]));
+      } }),
+      el('button', { type: 'button', className: 'btn secondary', textContent: 'Send reminder now', onclick: () => act('remindnow', { guildId: id }, 'Reminder sent') })
+    )
+  ));
+
+  // Chat panel
+  makeChat(id, v);
+  serverViews.set(id, v);
+  return v;
+}
+
+function makeChat(id, v) {
   const c = {
     id, messages: [], selected: null, replyTo: null, emojis: [], dragging: false,
-    channel: edited(el('select')), feed: el('div', { className: 'feed' }),
-    bar: el('div', { className: 'replying', hidden: true }), barText: el('span'),
+    channel: edited(el('select')),
+    search: el('input', { type: 'search', placeholder: 'Filter loaded messages...', style: 'max-width:240px;margin-top:0;' }),
+    feed: el('div', { className: 'feed' }),
+    bar: el('div', { className: 'reply-bar', hidden: true }),
+    barText: el('span'),
     grid: el('div', { className: 'stickers', hidden: true }),
-    input: el('textarea', { rows: 2, maxLength: 2000, placeholder: 'Message' }),
+    input: el('textarea', { rows: 2, maxLength: 2000, placeholder: 'Send a message (Enter to send, Shift+Enter for newline)' }),
   };
   c.setReply = m => {
     c.replyTo = m?.id || null;
@@ -234,60 +1663,111 @@ function makeChat(id, f, page) {
     c.barText.textContent = m ? `Replying to ${m.author}: ${m.text}` : '';
     if (m) c.input.focus();
   };
-  c.bar.append(c.barText, button('✕', 'gray', () => c.setReply(null)));
+  c.bar.append(c.barText, el('button', { type: 'button', className: 'btn secondary sm', textContent: 'Cancel', onclick: () => c.setReply(null) }));
   c.channel.onchange = () => {
     c.channel.dataset.edited = '1';
     c.messages = []; c.selected = null; c.setReply(null);
-    c.feed.replaceChildren(el('p', { className: 'muted', textContent: 'Loading...' }));
     delete c.feed.dataset.key;
-    load(c);
+    c.feed.replaceChildren(el('p', { className: 'empty', textContent: 'Loading messages...' }));
+    loadChat(c);
   };
-  const send = button('Send', '', async () => {
-    const text = c.input.value;
-    if (!text.trim()) return toast('Type a message first');
-    send.disabled = true;
-    if (await chat(c, 'send', { text, replyTo: c.replyTo }, 'Sent')) { c.input.value = ''; c.setReply(null); }
-    send.disabled = false;
-  });
-  $('servers').append(page('chat', field('Channel', c.channel),
-    el('p', { className: 'muted', textContent: 'Swipe a message left to reply. Tap it to react.' }),
-    c.feed, c.bar, c.input, send,
-    button('Stickers', 'gray', () => c.grid.hidden = !c.grid.hidden), c.grid));
-  c.drawStickers = stickers => list(c.grid, stickers, x => el('button', {
-    title: x.name,
+  c.search.oninput = () => { delete c.feed.dataset.key; drawChat(c); };
+
+  const sendBtn = el('button', {
+    type: 'button',
+    className: 'btn',
+    textContent: 'Send',
     onclick: async () => {
-      const where = c.channel.selectedOptions[0]?.text;
-      if (!confirm(`Send sticker "${x.name}" to #${where}?`)) return;
-      if (await chat(c, 'sticker', { stickerId: x.id, replyTo: c.replyTo }, 'Sticker sent')) c.setReply(null);
+      const text = c.input.value;
+      if (!text.trim()) return toast('Type a message first', true);
+      sendBtn.disabled = true;
+      if (await chatAct(c, 'send', { text, replyTo: c.replyTo }, 'Sent')) { c.input.value = ''; c.setReply(null); }
+      sendBtn.disabled = false;
     },
-  }, x.image ? el('img', { src: x.url, alt: x.name, loading: 'lazy' }) : x.name));
-  f.chat = c;
+  });
+  c.input.onkeydown = e => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendBtn.click(); }
+  };
+
+  const exportBtn = el('button', {
+    type: 'button',
+    className: 'btn secondary sm',
+    textContent: 'Export .txt',
+    onclick: () => {
+      const chName = c.channel.selectedOptions[0]?.text || 'chat';
+      const lines = c.messages.map(m => `[${new Date(m.at).toLocaleString()}] ${m.author}: ${m.text}`);
+      const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${chName.replace(/[^a-z0-9_-]/gi, '_')}-transcript.txt`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    },
+  });
+
+  const title = el('h2');
+  v.titles.push(title);
+  $('chatServers').append(el('div', { className: 'panel', style: 'margin-bottom:16px;' },
+    el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;' },
+      title,
+      el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;' }, c.search, exportBtn)
+    ),
+    field('Channel', c.channel),
+    c.feed,
+    c.bar,
+    c.input,
+    el('div', { className: 'btn-row' },
+      sendBtn,
+      el('button', { type: 'button', className: 'btn secondary', textContent: 'Stickers', onclick: () => c.grid.hidden = !c.grid.hidden })
+    ),
+    c.grid
+  ));
+
+  c.drawStickers = stickers => {
+    const key = JSON.stringify(stickers);
+    if (c.grid.dataset.key === key) return;
+    c.grid.dataset.key = key;
+    if (!stickers.length) {
+      c.grid.replaceChildren(el('p', { className: 'empty', textContent: 'No server stickers.' }));
+      return;
+    }
+    c.grid.replaceChildren(...stickers.map(x => el('button', {
+      type: 'button',
+      title: x.name,
+      onclick: async () => {
+        const where = c.channel.selectedOptions[0]?.text || 'channel';
+        if (await askConfirm('Send sticker?', `Send "${x.name}" to #${where}?`, 'Send')) {
+          if (await chatAct(c, 'sticker', { stickerId: x.id, replyTo: c.replyTo }, 'Sticker sent')) c.setReply(null);
+        }
+      },
+    }, x.image ? el('img', { src: safeUrl(x.url), alt: x.name, loading: 'lazy', referrerPolicy: 'no-referrer' }) : x.name)));
+  };
+
+  v.chat = c;
   chats.push(c);
 }
 
-async function chat(c, action, extra, done) {
-  const ok = await act('chat/' + action, { guildId: c.id, channelId: c.channel.value, ...extra }, done);
-  if (ok) await load(c);
+async function chatAct(c, action, extra, doneMsg) {
+  const ok = await act('chat/' + action, { guildId: c.id, channelId: c.channel.value, ...extra }, doneMsg);
+  if (ok) await loadChat(c);
   return ok;
 }
 
-async function load(c) {
+async function loadChat(c) {
   const channelId = c.channel.value;
   if (!channelId) return;
   try {
-    const res = await fetch('/api/messages?' + new URLSearchParams({ guildId: c.id, channelId }));
-    const data = await res.json();
+    const data = await api('/api/messages?' + new URLSearchParams({ guildId: c.id, channelId }));
     if (channelId !== c.channel.value) return;
-    if (!res.ok) throw new Error(data.error);
-    c.messages = data.messages;
+    c.messages = data.messages || [];
     drawChat(c);
   } catch (e) {
     delete c.feed.dataset.key;
-    c.feed.replaceChildren(el('p', { className: 'muted', textContent: e.message }));
+    c.feed.replaceChildren(el('p', { className: 'empty', textContent: e.message }));
   }
 }
 
-function swipe(row, c, m) {
+function attachSwipe(row, c, m) {
   let x = null, y = 0, moved = false;
   const reset = () => { x = null; c.dragging = false; row.style.transform = ''; };
   row.onpointerdown = e => { x = e.clientX; y = e.clientY; moved = false; };
@@ -312,155 +1792,344 @@ function swipe(row, c, m) {
   };
 }
 
-function drawMessage(c, m) {
-  const react = emoji => chat(c, 'react', { messageId: m.id, emoji }, 'Done');
-  const body = el('div', { className: 'body' });
-  if (m.reply) body.append(el('div', { className: 'quote', textContent: '↪ ' + m.reply }));
-  body.append(el('b', { textContent: m.author }),
-    el('small', { textContent: '  ' + new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }),
-    el('div', { textContent: m.text }));
-  for (const file of m.files) {
-    body.append(file.image
-      ? el('img', { className: 'pic', src: file.url, alt: file.name, draggable: false })
-      : el('a', { href: file.url, target: '_blank', rel: 'noopener', textContent: file.name }));
-  }
-  const counts = el('div', { className: 'chips' });
-  for (const r of m.reactions) {
-    counts.append(button(`${r.label} ${r.count}`, r.me ? 'mine' : '', () => react(r.key)));
-  }
-  body.append(counts);
-  if (c.selected === m.id) {
-    const actions = el('div', { className: 'chips' });
-    for (const e of EMOJIS) actions.append(button(e, '', () => react(e)));
-    for (const e of c.emojis) {
-      actions.append(el('button', { title: e.label, onclick: () => react(e.key) }, el('img', { src: e.url, alt: e.label })));
-    }
-    actions.append(button('Other', '', () => { const e = prompt('Type an emoji'); if (e) react(e); }),
-      button('Reply', '', () => c.setReply(m)),
-      button('Copy', '', () => navigator.clipboard.writeText(m.text).then(() => toast('Copied'), () => toast('Could not copy'))));
-    if (m.mine) actions.append(button('Delete', 'red', () => confirm('Delete this message?') && chat(c, 'delete', { messageId: m.id }, 'Deleted')));
-    body.append(actions);
-  }
-  const row = el('div', { className: 'msg' + (c.selected === m.id ? ' selected' : '') },
-    el('img', { src: m.avatar, alt: '', draggable: false }), body);
-  swipe(row, c, m);
-  return row;
-}
-
 function drawChat(c) {
-  // Attachment links change on every fetch, so ignore their query part when comparing
-  const key = JSON.stringify([c.selected, c.messages]).replace(/\?[^"]*"/g, '"');
+  const q = (c.search.value || '').toLowerCase().trim();
+  const visible = q ? c.messages.filter(m => m.text.toLowerCase().includes(q) || m.author.toLowerCase().includes(q)) : c.messages;
+  const key = JSON.stringify([c.selected, q, visible]).replace(/\?[^"]*"/g, '"');
   if (c.dragging || c.feed.dataset.key === key) return;
   const stick = !c.feed.dataset.key || c.feed.scrollHeight - c.feed.scrollTop - c.feed.clientHeight < 60;
   const top = c.feed.scrollTop;
   c.feed.dataset.key = key;
-  c.feed.replaceChildren(...c.messages.map(m => drawMessage(c, m)));
+
+  if (!visible.length) {
+    c.feed.replaceChildren(el('p', { className: 'empty', style: 'padding:16px;', textContent: q ? 'No messages match your search.' : 'No messages yet.' }));
+    return;
+  }
+
+  c.feed.replaceChildren(...visible.map(m => {
+    const react = emoji => chatAct(c, 'react', { messageId: m.id, emoji }, 'Updated reaction');
+    const body = el('div', { className: 'msg-body' });
+    if (m.reply) body.append(el('div', { className: 'quote', textContent: '↪ ' + m.reply }));
+    body.append(
+      el('div', {}, el('strong', { textContent: m.author }), el('span', { className: 'msg-meta', textContent: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })),
+      el('div', { className: 'msg-text', textContent: m.text })
+    );
+    for (const file of m.files || []) {
+      const url = safeUrl(file.url);
+      if (!url) continue;
+      body.append(file.image
+        ? el('img', { className: 'pic', src: url, alt: file.name, referrerPolicy: 'no-referrer' })
+        : el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', textContent: file.name }));
+    }
+    if (m.reactions?.length) {
+      body.append(el('div', { className: 'chips' }, ...m.reactions.map(r =>
+        el('button', { type: 'button', className: 'chip-btn' + (r.me ? ' mine' : ''), textContent: `${r.label} ${r.count}`, onclick: () => react(r.key) })
+      )));
+    }
+    if (c.selected === m.id) {
+      const actions = el('div', { className: 'chips' },
+        ...EMOJIS.map(e => el('button', { type: 'button', className: 'chip-btn', textContent: e, onclick: () => react(e) })),
+        ...c.emojis.map(e => el('button', { type: 'button', className: 'chip-btn', title: e.label, onclick: () => react(e.key) },
+          el('img', { src: safeUrl(e.url), alt: e.label, referrerPolicy: 'no-referrer' }))),
+        el('button', { type: 'button', className: 'chip-btn', textContent: 'Custom emoji', onclick: async () => {
+          const val = await askInput('Add reaction', 'Enter a unicode emoji or custom name:id', '🔥');
+          if (val) react(val);
+        } }),
+        el('button', { type: 'button', className: 'chip-btn', textContent: 'Reply', onclick: () => c.setReply(m) }),
+        el('button', { type: 'button', className: 'chip-btn', textContent: 'Copy', onclick: () => copyText(m.text) })
+      );
+      if (m.mine) {
+        actions.append(
+          el('button', { type: 'button', className: 'chip-btn', textContent: 'Edit', onclick: async () => {
+            const next = await askInput('Edit bot message', 'Update the message text:', '', m.text);
+            if (next !== null && next.trim()) chatAct(c, 'edit', { messageId: m.id, text: next }, 'Message edited');
+          } }),
+          el('button', { type: 'button', className: 'chip-btn', style: 'color:#fca5a5;', textContent: 'Delete', onclick: async () => {
+            if (await askConfirm('Delete message?', 'Remove this bot message from Discord?', 'Delete', true)) chatAct(c, 'delete', { messageId: m.id }, 'Deleted');
+          } })
+        );
+      }
+      body.append(actions);
+    }
+    const row = el('div', { className: 'msg' + (c.selected === m.id ? ' selected' : '') },
+      el('img', { src: safeUrl(m.avatar), alt: '', referrerPolicy: 'no-referrer' }), body);
+    attachSwipe(row, c, m);
+    return row;
+  }));
   c.feed.scrollTop = stick ? c.feed.scrollHeight : top;
 }
 
-let loading = false;
+let polling = false;
 async function poll() {
-  if (loading || tab !== 'chat' || document.hidden) return;
-  loading = true;
-  for (const c of chats) await load(c);
-  loading = false;
+  if (polling || tab !== 'chat' || document.hidden) return;
+  polling = true;
+  for (const c of chats) await loadChat(c);
+  polling = false;
 }
-setInterval(poll, 3000);
+setInterval(poll, 3500);
 
-// Rebuild a list only when its contents change
-function list(box, items, row) {
+function renderList(box, items, rowFn, emptyText = 'None yet.') {
   const key = JSON.stringify(items);
   if (box.dataset.key === key) return;
   box.dataset.key = key;
-  box.replaceChildren(...(items.length ? items.map(row) : [el('p', { className: 'muted', textContent: 'None' })]));
+  box.replaceChildren(...(items.length ? items.map(rowFn) : [el('p', { className: 'empty', textContent: emptyText })]));
 }
-const item = (text, ...buttons) => el('div', { className: 'item' }, el('p', { textContent: text }), ...buttons);
-const tile = (value, name) => el('div', { className: 'tile' }, el('b', { textContent: value }), el('span', { textContent: name }));
+
+function renderLogs() {
+  const q = ($('logSearch').value || '').toLowerCase().trim();
+  const entries = (state.logs || []).slice().reverse().filter(entry => {
+    if (typeof entry === 'string') return !q || entry.toLowerCase().includes(q);
+    if (logLevel !== 'all' && entry.level !== logLevel) return false;
+    if (q && !entry.text.toLowerCase().includes(q) && !entry.time.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  if (!entries.length) {
+    $('logs').replaceChildren(el('span', { className: 'sub', textContent: 'No matching log entries.' }));
+    return;
+  }
+
+  $('logs').replaceChildren(...entries.map(entry => {
+    if (typeof entry === 'string') return el('div', { className: 'log-row', textContent: entry });
+    const cls = entry.level === 'error' ? 'log-err' : entry.level === 'voice' ? 'log-voice' : entry.level === 'schedule' ? 'log-sched' : entry.level === 'command' ? 'log-cmd' : '';
+    return el('div', { className: 'log-row ' + cls, textContent: `${entry.time}  [${entry.level}]  ${entry.text}` });
+  }));
+}
 
 function render(d) {
-  $('dot').className = 'dot' + (d.online ? ' on' : '');
-  $('top').textContent = d.online ? `Online · ${d.timezone}` : 'Offline, check the logs';
-  fill($('statusText'), d.botStatus);
-  fill($('presence'), d.presence);
-  $('logs').textContent = d.logs.slice().reverse().join('\n') || 'Nothing yet';
-  list($('inbox'), d.inbox, m => item(`${m.author} · ${m.where} · ${new Date(m.at).toLocaleString()}\n${m.text}`));
+  state = d;
+  $('sideDot').className = 'dot' + (d.online ? ' on' : '');
+  $('sideState').textContent = d.online ? `${d.botName} · Online` : 'Bot Offline';
+  $('sideMeta').textContent = `${d.timezone}${d.authEnabled ? ' · Auth on' : ' · Open preview'}`;
+  $('topMeta').textContent = d.online
+    ? `Online · ${d.ping ?? '?'} ms · Up ${d.uptime}m`
+    : 'Offline — preview mode active';
+
+  $('mOnline').textContent = d.online ? 'Online' : 'Offline';
+  $('mPing').textContent = d.online ? `${d.ping ?? '?'} ms ping · ${d.uptime}m up` : 'Set DISCORD_TOKEN to connect';
+  $('mServers').textContent = String((d.guilds || []).length);
+  $('mCommands').textContent = String(d.stats?.totalCommands || 0);
+  $('mAvailable').textContent = String(d.stats?.commandCount || catalog.length);
+
+  fillInput($('statusText'), d.botStatus);
+  fillSelect($('presence'), d.presence);
+
+  renderQuickGrid();
+  renderCmdTargets();
+  renderCmdGrid();
+  const pinnedNow = (d.favorites || []).includes(selectedCmd);
+  $('runnerPin').textContent = pinnedNow ? 'Unpin' : 'Pin';
+  $('runnerSend').disabled = !d.online || !$('cmdChannel').value;
+  renderLogs();
+
+  // Top commands
+  const top = d.stats?.topCommands || [];
+  $('topCmdList').replaceChildren(...(top.length
+    ? top.map(t => el('div', { style: 'display:flex;justify-content:space-between;padding:4px 0;font-family:var(--font-mono);font-size:12px;' },
+        el('span', { textContent: '/' + t.name }),
+        el('span', { textContent: `${t.count} runs` })
+      ))
+    : [el('span', { textContent: 'No commands run yet.' })]));
+
+  // Inbox
+  renderList($('inbox'), d.inbox || [], m =>
+    el('div', { className: 'list-row' },
+      el('div', { className: 'list-main' },
+        el('p', { className: 'list-title', textContent: m.text }),
+        el('div', { className: 'list-meta', textContent: `${m.author} · ${m.where} · ${new Date(m.at).toLocaleString()}` })
+      )
+    ), 'No DMs or mentions recorded yet.');
+
+  // AFK Users
+  renderList($('afkList'), d.away || [], a =>
+    el('div', { className: 'list-row' },
+      el('div', { className: 'list-main' },
+        el('p', { className: 'list-title', textContent: `${a.name} — ${a.reason}` }),
+        el('div', { className: 'list-meta', textContent: a.guildName + (a.at ? ' · ' + new Date(a.at).toLocaleString() : '') })
+      ),
+      el('button', { type: 'button', className: 'btn secondary sm', textContent: 'Clear', onclick: () => act('afk/clear', { key: a.key }, 'AFK cleared') })
+    ), 'Nobody is AFK right now.');
+
+  // Reminders
+  renderList($('remList'), d.reminders || [], r =>
+    el('div', { className: 'list-row' },
+      el('div', { className: 'list-main' },
+        el('p', { className: 'list-title', textContent: r.text }),
+        el('div', { className: 'list-meta', textContent: `${r.guildName} #${r.channelName} · ${new Date(r.at).toLocaleString()}` })
+      ),
+      el('button', { type: 'button', className: 'btn danger sm', textContent: 'Cancel', onclick: () => act('reminders/delete', { id: r.id }, 'Reminder cancelled') })
+    ), 'No pending reminders.');
+
+  // Add reminder form when online
+  const rw = $('remAddWrap');
+  if (!d.guilds?.length) {
+    rw.replaceChildren(el('p', { className: 'sub', textContent: 'Connect the bot to a server to create channel reminders from the dashboard.' }));
+  } else if (!rw.dataset.ready) {
+    rw.dataset.ready = '1';
+    const rCh = el('select');
+    const rMin = el('input', { type: 'number', min: 1, max: 10080, value: '30' });
+    const rTxt = el('input', { type: 'text', maxLength: 200, placeholder: 'Drink water / Check stream' });
+    const g = d.guilds[0];
+    for (const ch of g.text) rCh.add(new Option('#' + ch.name, ch.id));
+    rw.append(
+      field('Channel', rCh),
+      el('div', { className: 'row-2' }, field('Minutes from now', rMin), field('Message', rTxt)),
+      el('div', { className: 'btn-row' },
+        el('button', { type: 'button', className: 'btn sm', textContent: 'Add reminder', onclick: async () => {
+          if (await act('reminders/add', { guildId: g.id, channelId: rCh.value, minutes: Number(rMin.value), text: rTxt.value }, 'Reminder added')) rTxt.value = '';
+        } })
+      )
+    );
+  }
+
+  // Offline empty guidance for server-bound tabs
+  if (!d.guilds?.length) {
+    if (!$('homeServers').children.length) {
+      $('homeServers').append(el('div', { className: 'panel' },
+        el('h2', { textContent: 'No Discord servers connected' }),
+        el('p', { className: 'sub', style: 'margin-top:6px;', textContent: 'Set DISCORD_TOKEN in your environment to connect the bot to Discord. Until then, you can use the Command Center above to test jokes, games, trivia, social tools, and text converters.' })
+      ));
+    }
+    for (const id of ['chatServers', 'msgServers', 'autoServers', 'setServers']) {
+      if (!$(id).children.length) {
+        $(id).append(el('div', { className: 'panel' },
+          el('h2', { textContent: 'Waiting for Discord connection' }),
+          el('p', { className: 'sub', style: 'margin-top:6px;', textContent: 'Server controls appear automatically once the bot logs in with DISCORD_TOKEN.' })
+        ));
+      }
+    }
+    return;
+  }
+
+  // Clear offline placeholders when servers connect
+  if (!serverViews.size) {
+    for (const id of ['homeServers', 'chatServers', 'msgServers', 'autoServers', 'setServers']) $(id).replaceChildren();
+  }
+
   for (const g of d.guilds) {
-    const f = cards.get(g.id) || makeCard(g.id);
-    for (const t of f.titles) t.textContent = g.name;
+    const v = serverViews.get(g.id) || makeServerViews(g.id);
+    for (const t of v.titles) t.textContent = g.name;
     const now = g.voice.find(c => c.id === g.current);
     const min = g.since ? Math.floor((Date.now() - g.since) / 60000) : 0;
-    f.info.textContent = now ? `In ${now.name}, muted and deafened` : 'Not in voice';
-    f.tiles.replaceChildren(tile(`${Math.floor(min / 60)}h ${min % 60}m`, 'connected'),
-      tile(g.drops, 'disconnects'), tile(d.ping === null ? '?' : `${d.ping} ms`, 'ping'));
-    f.members.textContent = now ? 'With: ' + (g.members.join(', ') || 'nobody else') : '';
-    fill(f.voice, g.saved, g.voice);
-    const s = g.settings;
-    fill(f.alerts, s.alerts, g.text, 'Off');
-    fill(f.inbox, s.inbox, g.text, 'Off');
-    fill(f.where, f.where.value, g.text, 'Every channel');
-    list(f.rules, g.autoreacts, r => {
-      const label = `${r.emoji}  ${r.word ? `"${r.word}"` : 'any message'}${r.channel ? ' in #' + r.channel : ''}`;
-      return item(label, button('✕', 'red', () => confirm(`Delete this auto react rule?\n\n${label}`) &&
-        act('autoreact', { guildId: g.id, remove: r.id }, 'Rule deleted')));
-    });
-    f.chat.drawStickers(g.stickers);
-    fill(f.reminder, s.reminder, g.text, 'Off');
-    fill(f.sayTo, f.sayTo.value, g.text);
-    f.chat.emojis = g.emojis;
-    if (!f.chat.channel.options.length) fill(f.chat.channel, '', g.text);
-    for (const k of ['reminderText', 'every', 'joinAt', 'leaveAt']) fill(f[k], s[k]);
-    list(f.presets, g.presets, p => item(p,
-      button('Use', 'gray', () => f.use(p)),
-      button('✕', 'red', () => act('preset', { guildId: g.id, text: p, remove: true }, 'Removed'))));
-    list(f.queue, g.queue, m => item(`${new Date(m.at).toLocaleString()} in #${m.channel}\n${m.text}`,
-      button('Cancel', 'red', () => act('cancel', { guildId: g.id, id: m.id }, 'Cancelled'))));
-    list(f.history, g.history, m => item(`#${m.channel}: ${m.text}`,
-      button('Use', 'gray', () => f.use(m.text))));
+    v.homeInfo.textContent = now
+      ? `Connected in ${now.name} · ${Math.floor(min / 60)}h ${min % 60}m · ${g.drops} disconnects · ${g.memberCount} members`
+      : `Not in voice · ${g.memberCount} members`;
+    v.homeMembers.textContent = now ? 'With: ' + (g.members.join(', ') || 'nobody else') : '';
+
+    fillSelect(v.voice, g.saved, g.voice);
+    fillSelect(v.sayTo, v.sayTo.value, g.text);
+    fillSelect(v.embTo, v.embTo.value, g.text);
+    fillSelect(v.arWhere, v.arWhere.value, g.text, 'Every channel');
+    fillSelect(v.alerts, g.settings.alerts, g.text, 'Off');
+    fillSelect(v.inbox, g.settings.inbox, g.text, 'Off');
+    fillSelect(v.reminder, g.settings.reminder, g.text, 'Off');
+    fillSelect(v.every, g.settings.every);
+    fillInput(v.reminderText, g.settings.reminderText);
+    fillInput(v.joinAt, g.settings.joinAt);
+    fillInput(v.leaveAt, g.settings.leaveAt);
+
+    v.chat.emojis = g.emojis;
+    if (!v.chat.channel.options.length) fillSelect(v.chat.channel, '', g.text);
+    v.chat.drawStickers(g.stickers || []);
+
+    renderList(v.presets, g.presets || [], p =>
+      el('div', { className: 'list-row' },
+        el('div', { className: 'list-main' }, el('p', { className: 'list-title', textContent: p })),
+        el('div', { className: 'list-actions' },
+          el('button', { type: 'button', className: 'btn secondary sm', textContent: 'Use', onclick: () => v.useDraft(p) }),
+          el('button', { type: 'button', className: 'btn danger sm', textContent: 'Delete', onclick: () => act('preset', { guildId: g.id, text: p, remove: true }, 'Removed') })
+        )
+      ), 'No saved snippets.');
+
+    renderList(v.queue, g.queue || [], m =>
+      el('div', { className: 'list-row' },
+        el('div', { className: 'list-main' },
+          el('p', { className: 'list-title', textContent: m.text }),
+          el('div', { className: 'list-meta', textContent: `${new Date(m.at).toLocaleString()} · #${m.channel}` })
+        ),
+        el('button', { type: 'button', className: 'btn danger sm', textContent: 'Cancel', onclick: () => act('cancel', { guildId: g.id, id: m.id }, 'Cancelled') })
+      ), 'Nothing scheduled.');
+
+    renderList(v.history, g.history || [], m =>
+      el('div', { className: 'list-row' },
+        el('div', { className: 'list-main' },
+          el('p', { className: 'list-title', textContent: m.text }),
+          el('div', { className: 'list-meta', textContent: `#${m.channel} · ${m.kind || 'message'} · ${new Date(m.at).toLocaleTimeString()}` })
+        ),
+        el('button', { type: 'button', className: 'btn secondary sm', textContent: 'Copy', onclick: () => copyText(m.text) })
+      ), 'No sent messages yet.');
+
+    renderList(v.ccList, g.customCommands || [], cc =>
+      el('div', { className: 'list-row' },
+        el('div', { className: 'list-main' },
+          el('p', { className: 'list-title', textContent: cc.trigger }),
+          el('div', { className: 'list-meta', textContent: `${cc.exact === false ? 'contains' : 'prefix'} · ${cc.response}` })
+        ),
+        el('button', { type: 'button', className: 'btn danger sm', textContent: 'Delete', onclick: () => act('custom-command', { guildId: g.id, remove: cc.id }, 'Removed') })
+      ), 'No custom commands yet.');
+
+    renderList(v.arList, g.autoreacts || [], r =>
+      el('div', { className: 'list-row' },
+        el('div', { className: 'list-main' },
+          el('p', { className: 'list-title', textContent: `${r.emoji}  ${r.word ? `"${r.word}"` : 'any message'}` }),
+          el('div', { className: 'list-meta', textContent: r.channel ? `#${r.channel}` : 'Every channel' })
+        ),
+        el('button', { type: 'button', className: 'btn danger sm', textContent: 'Delete', onclick: () => act('autoreact', { guildId: g.id, remove: r.id }, 'Removed') })
+      ), 'No auto-react rules yet.');
   }
 }
 
-async function request(url, options) {
-  const res = await fetch(url, options);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error);
-  render(data);
-}
+// Wire top-level listeners
+buildNav();
+buildCatFilters();
+$('logLevels').replaceChildren(...LOG_LEVELS.map(([key, label]) =>
+  el('button', {
+    type: 'button',
+    className: 'seg-btn' + (logLevel === key ? ' active' : ''),
+    textContent: label,
+    onclick: e => {
+      logLevel = key;
+      for (const b of $('logLevels').children) b.classList.remove('active');
+      e.currentTarget.classList.add('active');
+      renderLogs();
+    },
+  })
+));
 
-async function act(action, body, done) {
-  toast('Working...');
-  try {
-    await request('/api/' + action, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    toast(done);
-    return true;
-  } catch (e) {
-    toast(e.message);
-    return false;
-  }
-}
-
-const refresh = () => request('/api/status').catch(e => {
-  $('dot').className = 'dot';
-  $('top').textContent = 'Cannot reach the bot: ' + e.message;
-});
-
-for (const n of document.querySelectorAll('nav button')) n.onclick = () => showTab(n.dataset.tab);
-$('copy').onclick = () => navigator.clipboard.writeText($('logs').textContent)
-  .then(() => toast('Copied'), () => toast('Could not copy'));
-showTab(tab);
+$('jumpCommands').onclick = () => showTab('cmd');
+$('quickJokeBtn').onclick = () => runSelectedCommand('preview', 'joke', { style: 'any' }, $('homeResult'));
+$('cmdSearch').oninput = renderCmdGrid;
+$('cmdGuild').onchange = renderCmdTargets;
+$('cmdChannel').onchange = () => { $('runnerSend').disabled = !state.online || !$('cmdChannel').value; };
+$('runnerPreview').onclick = () => runSelectedCommand('preview');
+$('runnerSend').onclick = () => runSelectedCommand('send');
+$('runnerPin').onclick = () => act('favorite', { name: selectedCmd }, 'Updated pinned commands');
+$('logSearch').oninput = renderLogs;
+$('copyLogs').onclick = () => copyText((state.logs || []).map(l => typeof l === 'string' ? l : `${l.time} [${l.level}] ${l.text}`).join('\n'));
+$('clearLogs').onclick = async () => { if (await askConfirm('Clear logs?', 'Remove all recent entries from memory.', 'Clear', true)) act('logs/clear', {}, 'Logs cleared'); };
+$('clearAllAfk').onclick = async () => { if (await askConfirm('Clear all AFK users?', 'Everyone will be unmarked as away.', 'Clear all', true)) act('afk/clear', { all: true }, 'Cleared all AFK'); };
 
 edited($('statusText'));
 edited($('presence'));
 $('saveProfile').onclick = async () => {
-  const body = { text: $('statusText').value, presence: $('presence').value };
-  if (await act('botstatus', body, 'Profile saved')) clean($('statusText'), $('presence'));
+  if (await act('botstatus', { text: $('statusText').value, presence: $('presence').value }, 'Profile saved')) clean($('statusText'), $('presence'));
 };
 
-refresh();
-setInterval(refresh, 10000);
+async function init() {
+  try {
+    const [cmdsData, statusData] = await Promise.all([api('/api/commands'), api('/api/status')]);
+    catalog = cmdsData.catalog || [];
+    render(statusData);
+    renderRunner();
+  } catch (e) {
+    $('sideState').textContent = 'Connection error';
+    $('topMeta').textContent = e.message;
+  }
+}
+
+showTab('home');
+init();
+setInterval(() => api('/api/status').then(render).catch(() => {}), 10000);
 </script>
 </body>
 </html>

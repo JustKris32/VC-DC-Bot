@@ -1,85 +1,681 @@
-// Commands that anyone can use
+// Fun, comedy, game, social, text, animal, info, and utility commands.
+// Powers both Discord slash commands and the web dashboard Command Center.
+const crypto = require('crypto');
 const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js');
 
 const pick = list => list[Math.floor(Math.random() * list.length)];
-const COLORS = [0x5865f2, 0x57f287, 0xfee75c, 0xeb459e, 0xed4245];
-const card = title => new EmbedBuilder().setTitle(title).setColor(pick(COLORS));
+const COLORS = [0x5865f2, 0x22c55e, 0xf59e0b, 0xec4899, 0xef4444, 0x06b6d4];
+const colorHex = num => '#' + num.toString(16).padStart(6, '0');
+const pickColor = () => pick(COLORS);
+const splitList = value => String(value || '').split(',').map(t => t.trim()).filter(Boolean);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
 
-async function getJson(url) {
+async function getJson(url, timeoutMs = 8000) {
   const res = await fetch(url, {
-    headers: { Accept: 'application/json', 'User-Agent': 'afk-discord-bot' },
-    signal: AbortSignal.timeout(8000),
+    headers: { Accept: 'application/json', 'User-Agent': 'afk-discord-bot/2.0' },
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`${res.status} from ${new URL(url).host}`);
   return res.json();
 }
 
-const cmd = (name, description) => new SlashCommandBuilder().setName(name).setDescription(description);
-const text = (name, description, required = true) => o =>
-  o.setName(name).setDescription(description).setRequired(required).setMaxLength(200);
+// Keep a rolling memory so consecutive /joke calls avoid repeating punchlines
+const recentJokes = [];
+function rememberJoke(text) {
+  const key = text.slice(0, 80);
+  if (recentJokes.includes(key)) return false;
+  recentJokes.push(key);
+  if (recentJokes.length > 40) recentJokes.shift();
+  return true;
+}
 
-const commands = [
-  cmd('help', 'List what the bot can do'),
-  cmd('cat', 'Random cat picture or GIF'),
-  cmd('catboy', 'Random anime catboy picture'),
-  cmd('dog', 'Random dog picture'),
-  cmd('fox', 'Random fox picture'),
-  cmd('meme', 'Random meme'),
-  cmd('joke', 'Random dad joke'),
-  cmd('8ball', 'Ask the magic 8 ball').addStringOption(text('question', 'Your question')),
-  cmd('coinflip', 'Flip a coin'),
-  cmd('dice', 'Roll a die').addIntegerOption(o => o.setName('sides').setDescription('Default 6').setMinValue(2).setMaxValue(1000)),
-  cmd('rps', 'Rock, paper, scissors').addStringOption(o => o.setName('move').setDescription('Your move').setRequired(true)
-    .addChoices({ name: 'rock', value: 'rock' }, { name: 'paper', value: 'paper' }, { name: 'scissors', value: 'scissors' })),
-  cmd('choose', 'Let the bot decide').addStringOption(text('options', 'Separate with commas')),
-  cmd('poll', 'Start a 24-hour poll').addStringOption(text('question', 'Question'))
-    .addStringOption(text('options', '2 to 10 choices, separated by commas')),
-  cmd('avatar', 'Show an avatar').addUserOption(o => o.setName('user').setDescription('Whose')),
-  cmd('userinfo', 'Info about a user').addUserOption(o => o.setName('user').setDescription('Who')),
-  cmd('serverinfo', 'Info about this server'),
-  cmd('afk', 'Mark yourself as away').addStringOption(text('reason', 'Why', false)),
-  cmd('remindme', 'Get a reminder here')
-    .addIntegerOption(o => o.setName('minutes').setDescription('From now').setRequired(true).setMinValue(1).setMaxValue(10080))
-    .addStringOption(text('about', 'What to remind you of')),
-  cmd('ping', 'Check the bot speed'),
+// Curated bank of genuinely funny jokes across multiple styles (no stale groaners!)
+const JOKES = {
+  twopart: [
+    ['My therapist says I have a preoccupation with vengeance.', 'We\'ll see about that.'],
+    ['I told my boss three companies were after me and I needed a raise.', 'He asked which companies. I said gas, electric, and water.'],
+    ['My wife told me to stop impersonating a flamingo.', 'I had to put my foot down.'],
+    ['I bought the world\'s worst thesaurus yesterday.', 'Not only is it terrible, it\'s also terrible.'],
+    ['I asked the librarian if the library had books on paranoia.', 'She whispered, "They\'re right behind you."'],
+    ['A man walks into a zoo. The only animal in the entire zoo is a dog.', 'It was a shih tzu.'],
+    ['My grief counselor died the other day.', 'He was so good at his job, I don\'t even care.'],
+    ['I told my suitcase there would be no vacation this year.', 'Now I\'m dealing with emotional baggage.'],
+    ['The guy who invented predictive text passed away.', 'His funfair is hello on Sundial.'],
+    ['Why do cows wear bells?', 'Because their horns don\'t work.'],
+    ['My friend said he didn\'t understand cloning.', 'I told him, "That makes two of us."'],
+    ['I threw a boomerang a few years ago.', 'Now I live in constant fear.'],
+    ['I accidentally swallowed a bunch of Scrabble tiles.', 'My next trip to the bathroom could spell disaster.'],
+    ['What\'s the difference between a well-dressed man on a unicycle and a poorly dressed man on a bicycle?', 'Attire.'],
+    ['I used to be addicted to the hokey pokey.', 'Then I turned myself around.'],
+    ['My dad told me a joke about boxing.', 'I guess I missed the punch line.'],
+  ],
+  programming: [
+    ['Why do programmers prefer dark mode?', 'Because light attracts bugs.'],
+    ['A QA engineer walks into a bar. Orders 1 beer. Orders 0 beers. Orders 999999999 beers. Orders a lizard. Orders -1 beers.', 'The bar passes all tests. Then a real customer walks in and asks where the bathroom is. The bar bursts into flames.'],
+    ['There are only 10 kinds of people in the world.', 'Those who understand binary and those who don\'t.'],
+    ['"Knock, knock." "Who\'s there?" ... (very long pause) ...', 'Java.'],
+    ['How many programmers does it take to change a light bulb?', 'None. That\'s a hardware problem.'],
+    ['My code doesn\'t work and I have no idea why.', 'My code works and I have no idea why.'],
+    ['A SQL query walks into a bar, sees two tables, and asks:', '"Mind if I join you?"'],
+    ['Why did the developer go broke?', 'Because he used up all his cache.'],
+    ['I changed my password to "incorrect".', 'So whenever I forget it, the computer literally reminds me: "Your password is incorrect."'],
+    ['Debugging is like being the detective in a crime movie...', 'where you are also the murderer.'],
+    ['What\'s a programmer\'s favorite hangout place?', 'Foo Bar.'],
+    ['Why do Java developers wear glasses?', 'Because they can\'t C#.'],
+    ['Real programmers count from 0.', 'Everyone else starts their weekend on Saturday instead of Friday night.'],
+    ['I wrote a recursive joke once.', 'To understand it, first you have to understand a recursive joke.'],
+  ],
+  oneliner: [
+    'I told my friend he was drawing his eyebrows too high. He looked surprised.',
+    'Parallel lines have so much in common. It\'s a shame they\'ll never meet.',
+    'My bed is a magical place where I suddenly remember everything I was supposed to do.',
+    'I\'m not lazy, I\'m just on energy-saving mode until further notice.',
+    'I started a band called 999 Megabytes. We still haven\'t gotten a gig.',
+    'I wanted to marry my ex, wait no — I meant I wanted to avoid them at the grocery store like a ninja.',
+    'If you think nobody cares if you\'re alive, try missing a couple of payments.',
+    'Common sense is like deodorant: the people who need it most never use it.',
+    'I put my phone in airplane mode, but it didn\'t fly. Worst vacation ever.',
+    'Nothing ruins a Friday faster than realizing it\'s Tuesday.',
+    'I have a lot of growing up to do. I realized that the other day inside my fort.',
+    'My wallet is like an onion — opening it makes me cry.',
+    'I don\'t need anger management. I just need people to stop irritating me.',
+    'Adulting is just Googling how to do things while whispering "I\'m fine."',
+    'I tried to catch fog yesterday. Mist.',
+  ],
+  pun: [
+    ['What do you call a fake noodle?', 'An impasta.'],
+    ['Did you hear about the restaurant on the moon?', 'Great food, no atmosphere.'],
+    ['I\'m reading a book on anti-gravity.', 'I just can\'t put it down.'],
+    ['What do you call cheese that isn\'t yours?', 'Nacho cheese.'],
+    ['Why did the scarecrow win an award?', 'Because he was outstanding in his field.'],
+    ['What did the ocean say to the beach?', 'Nothing, it just waved.'],
+    ['Why can\'t a nose be 12 inches long?', 'Because then it would be a foot.'],
+    ['I stayed up all night wondering where the sun went.', 'Then it dawned on me.'],
+    ['What do you call a bear with no teeth?', 'A gummy bear.'],
+    ['I used to hate facial hair...', 'but then it grew on me.'],
+    ['What do you call a sleeping dinosaur?', 'A dino-snore.'],
+    ['Why don\'t skeletons fight each other?', 'They don\'t have the guts.'],
+  ],
+  dad: [
+    ['I\'m afraid for the calendar.', 'Its days are numbered.'],
+    ['Singing in the shower is fun until you get soap in your mouth.', 'Then it\'s a soap opera.'],
+    ['What do a tick and the Eiffel Tower have in common?', 'They\'re both Paris sites.'],
+    ['How does a penguin build its house?', 'Igloos it together.'],
+    ['What did the janitor say when he jumped out of the closet?', 'Supplies!'],
+    ['I only know 25 letters of the alphabet.', 'I don\'t know y.'],
+    ['Why did the bicycle fall over?', 'Because it was two-tired.'],
+  ],
+};
+
+function formatJokeEntry(entry) {
+  if (Array.isArray(entry)) return `${entry[0]}\n\n**${entry[1]}**`;
+  return entry;
+}
+
+async function fetchLiveJoke(style) {
+  const categoryMap = {
+    programming: 'Programming',
+    pun: 'Pun',
+    twopart: 'Miscellaneous,Programming,Pun',
+    oneliner: 'Miscellaneous,Pun,Programming',
+    any: 'Miscellaneous,Programming,Pun,Spooky',
+  };
+
+  if (style === 'dad') {
+    const d = await getJson('https://icanhazdadjoke.com/', 5000);
+    if (d?.joke) return { text: d.joke, source: 'Dad Joke API' };
+  }
+
+  // Primary live source: JokeAPI v2 (two-part & punchy single jokes, filtered safe for Discord)
+  if (style !== 'dad') {
+    const cats = categoryMap[style] || categoryMap.any;
+    const typeParam = style === 'twopart' ? '&type=twopart' : style === 'oneliner' ? '&type=single' : '';
+    try {
+      const data = await getJson(
+        `https://v2.jokeapi.dev/joke/${cats}?blacklistFlags=nsfw,religious,political,racist,sexist,explicit${typeParam}`,
+        5000
+      );
+      if (data && !data.error) {
+        if (data.type === 'twopart' && data.setup && data.delivery) {
+          return { text: `${data.setup}\n\n**${data.delivery}**`, source: `JokeAPI · ${data.category}` };
+        }
+        if (data.type === 'single' && data.joke) {
+          return { text: data.joke, source: `JokeAPI · ${data.category}` };
+        }
+      }
+    } catch {}
+  }
+
+  // Secondary live source: Official Joke API
+  if (style === 'any' || style === 'twopart' || style === 'programming') {
+    try {
+      const url = style === 'programming'
+        ? 'https://official-joke-api.appspot.com/jokes/programming/random'
+        : 'https://official-joke-api.appspot.com/random_joke';
+      const raw = await getJson(url, 4500);
+      const j = Array.isArray(raw) ? raw[0] : raw;
+      if (j?.setup && j?.punchline) {
+        return { text: `${j.setup}\n\n**${j.punchline}**`, source: 'Official Joke API' };
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function getSmartJoke(style = 'any') {
+  const safeStyle = ['any', 'twopart', 'programming', 'oneliner', 'pun', 'dad'].includes(style) ? style : 'any';
+  const pool = safeStyle === 'any'
+    ? [...JOKES.twopart, ...JOKES.programming, ...JOKES.oneliner, ...JOKES.pun]
+    : (JOKES[safeStyle] || JOKES.twopart);
+
+  // Mix live API jokes (~60% chance) with our high-hit-rate curated bank (~40%)
+  if (Math.random() < 0.65) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const live = await fetchLiveJoke(safeStyle);
+      if (live && rememberJoke(live.text)) return live;
+    }
+  }
+
+  // Pick a fresh joke from curated pool
+  const shuffled = [...pool].sort(() => Math.random() - 0.5);
+  for (const item of shuffled) {
+    const formatted = formatJokeEntry(item);
+    if (rememberJoke(formatted)) {
+      return { text: formatted, source: safeStyle === 'any' ? 'Curated Collection' : `Curated · ${safeStyle}` };
+    }
+  }
+  return { text: formatJokeEntry(pick(pool)), source: 'Curated Collection' };
+}
+
+const ROASTS = [
+  '{t} is the human equivalent of a "Skip Ad" button that takes 15 seconds to appear.',
+  'I\'d agree with {t}, but then we\'d both be wrong.',
+  '{t} brings everyone so much joy... when they leave the voice channel.',
+  'Somewhere out there is a tree working tirelessly to replace the oxygen {t} just wasted.',
+  '{t}\'s Wi-Fi connection has more stability than their sleep schedule.',
+  '{t} is proof that even autocorrect gives up sometimes.',
+  'If {t} were a spice, they\'d be flour.',
+  '{t} typed that with so much confidence for someone who Googles how to spell "restaurant".',
+  '{t} is like a cloud — when they disappear, it\'s a beautiful day.',
+  '{t}\'s brain has too many tabs open and one of them is playing music nobody can find.',
+  'I\'d roast {t} harder, but my mom told me not to burn trash.',
+  '{t} has the exact energy of someone who says "you too" when the waiter says enjoy your meal.',
+  '{t}\'s K/D ratio in life is currently loading...',
+  '{t} is the reason shampoo bottles have instructions.',
 ];
 
-// Shown while each command is "working"
-const LOADING = {
-  help: '📖 Flipping through my manual...',
-  cat: '🐱 Looking for a cat picture...',
-  catboy: '😺 Looking for a catboy picture...',
-  dog: '🐶 Fetching a dog picture...',
-  fox: '🦊 Sneaking up on a fox...',
-  meme: '😂 Digging for a fresh meme...',
-  joke: '🤓 Thinking of a good one...',
-  '8ball': '🎱 Shaking the magic 8 ball...',
-  coinflip: '🪙 Flipping the coin...',
-  dice: '🎲 Rolling the die...',
-  rps: '✊ Rock... paper... scissors...',
-  choose: '🤔 Hmm, let me decide...',
-  poll: '📊 Setting up your poll...',
-  avatar: '🖼️ Grabbing that avatar...',
-  userinfo: '🔍 Looking up that user...',
-  serverinfo: '🏠 Checking out the server...',
-  afk: '💤 Tucking you in...',
-  remindme: '⏰ Winding up the alarm clock...',
-  ping: '🏓 Ping...',
-};
-const sleep = ms => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
-const DELAY = 1500;
+const COMPLIMENTS = [
+  '{t}, you\'re the kind of person people actually want in the group chat.',
+  '{t} has the rare superpower of making a boring call instantly funnier.',
+  'If vibes were currency, {t} would be paying off everyone\'s student loans.',
+  '{t}, your playlist taste is suspiciously good.',
+  'Even the server lag slows down out of respect for {t}.',
+  '{t} is 100% the main character energy this server needed today.',
+  '{t}, you always know how to carry a conversation (and occasionally the team).',
+  '10/10 would share the last slice of pizza with {t}.',
+  '{t} is the human version of finding a forgotten fry at the bottom of the bag.',
+  'Honestly, {t} makes being online way better.',
+];
 
-const names = new Set(commands.map(c => c.name));
-const cooldown = new Map();
-const split = value => value.split(',').map(t => t.trim()).filter(Boolean);
+const PICKUPS = [
+  'Are you a Discord notification? Because my heart jumps every time you show up.',
+  'Are you a Wi-Fi signal? Because I\'m definitely feeling a strong connection.',
+  'If you were a vegetable, you\'d be a cute-cumber. (I apologize in advance.)',
+  'Do you have a map? Because I just got lost trying to figure out how you\'re still single.',
+  'Are you on cooldown? Because I keep waiting for my chance to talk to you.',
+  'Is your name Google? Because you\'ve got everything I\'ve been searching for.',
+  'If being handsome/gorgeous were a crime, you\'d be serving life with no parole.',
+  'Do you believe in love at first ping, or should I mention you again?',
+  'I\'m not a photographer, but I can definitely picture us queuing up together.',
+  'Are you keyboard shortcuts? Because Ctrl+U would be my favorite combo.',
+];
+
+const WOULD_YOU_RATHER = [
+  ['Have lag in every game forever', 'Have your mic stay muted during every funny moment'],
+  ['Fight 1 horse-sized duck', 'Fight 100 duck-sized horses'],
+  ['Never eat garlic bread again', 'Never drink iced coffee again'],
+  ['Accidentally send every draft message right now', 'Read your entire search history out loud'],
+  ['Only be able to whisper in voice chat', 'Only be able to shout in voice chat'],
+  ['Give up your phone for a month', 'Give up music for a year'],
+  ['Always know when someone is lying', 'Always get away with every lie'],
+  ['Live without AC in summer', 'Live without blankets in winter'],
+  ['Time travel to the past', 'Time travel 500 years into the future'],
+  ['Have unlimited money but no friends', 'Have the best friends ever and stay middle class'],
+  ['Eat pineapple on every pizza forever', 'Never eat pizza again'],
+  ['Always arrive 2 hours early', 'Always arrive 20 minutes late'],
+];
+
+const TRUTHS = [
+  'What is the most embarrassing song on your playlist right now?',
+  'Who in this server would survive longest in a zombie apocalypse, and who goes first?',
+  'What\'s the pettiest reason you\'ve ever ignored a message?',
+  'Have you ever pretended your internet crashed just to leave a call?',
+  'What is the weirdest dream you\'ve ever had that you still remember?',
+  'What\'s an unpopular opinion you will defend with your whole soul?',
+  'What was the last thing you searched on Google?',
+  'What\'s the funniest lie you told as a kid that actually worked?',
+  'If you had to delete every app except three, which three stay?',
+  'Who was your most questionable fictional crush?',
+];
+
+const DARES = [
+  'Send the 5th photo in your camera roll (keep it server-safe!).',
+  'Type your next 3 messages using only emojis.',
+  'Change your nickname to something voted by the chat for the next hour.',
+  'Compliment the person who talked right before you like you\'re giving an Oscar speech.',
+  'Tell the chat the story behind your current username or profile picture.',
+  'Rate the last meal you ate like a brutally honest Gordon Ramsay.',
+  'Write a two-sentence horror story about Monday mornings.',
+  'Speak strictly in rhymes for the next 5 minutes.',
+  'Drop your hottest food take in chat right now.',
+  'Let the server pick what your custom status says for the day.',
+];
+
+const NEVER_HAVE_I = [
+  'Never have I ever left someone on read for over a week.',
+  'Never have I ever stayed up past 4 AM on a "just one more game" promise.',
+  'Never have I ever pretended to laugh at a joke I didn\'t understand.',
+  'Never have I ever raged so hard I muted my mic to scream.',
+  'Never have I ever opened a snack loudly during a serious voice call.',
+  'Never have I ever stalked my own Discord profile just to check how it looks.',
+  'Never have I ever fallen asleep while sitting in a voice channel.',
+  'Never have I ever sent a message to the wrong channel and deleted it in 0.2 seconds.',
+  'Never have I ever laughed at a meme in public and looked completely unhinged.',
+  'Never have I ever forgotten someone\'s name right after they introduced themselves.',
+];
+
+const SHOWER_THOUGHTS = [
+  'Your stomach thinks all potatoes are mashed.',
+  'Every mirror you buy is technically used.',
+  'You\'ve never seen your own face — only reflections and pictures of it.',
+  'The word "short" is longer than the word "long".',
+  'A bed is just a shelf for your body when you\'re not using it.',
+  'When you wait for a waiter, aren\'t you the waiter?',
+  'Saying "bless you" after a sneeze makes zero sense if you think about it for 3 seconds.',
+  'Your age is literally just the number of laps you\'ve completed around the sun.',
+  'Teeth are the only part of your skeleton you clean every day.',
+  'If you clean a vacuum cleaner, you become the vacuum cleaner.',
+  'Clapping is just repeatedly high-fiving yourself because someone else did something cool.',
+  'Nothing is ever really on fire — fire is on things.',
+];
+
+const QUOTES = [
+  ['"I am not superstitious, but I am a little stitious."', 'Michael Scott'],
+  ['"Before you judge someone, walk a mile in their shoes. Then you\'re a mile away and you have their shoes."', 'Jack Handey'],
+  ['"If at first you don\'t succeed, skydiving is not for you."', 'Steven Wright'],
+  ['"Always remember that you are absolutely unique. Just like everyone else."', 'Margaret Mead'],
+  ['"Do not take life too seriously. You will never get out of it alive."', 'Elbert Hubbard'],
+  ['"People say nothing is impossible, but I do nothing every day."', 'A. A. Milne'],
+  ['"The road to success is dotted with many tempting parking spaces."', 'Will Rogers'],
+  ['"Never put off till tomorrow what you can avoid doing altogether."', 'Unknown'],
+  ['"A day without sunshine is like, you know, night."', 'Steve Martin'],
+  ['"The best way to appreciate your job is to imagine yourself without one."', 'Oscar Wilde'],
+];
+
+const FALLBACK_FACTS = [
+  'Honey never spoils — edible honey was found in 3,000-year-old Egyptian tombs.',
+  'Octopuses have three hearts and blue blood.',
+  'Bananas are technically berries, while strawberries are not.',
+  'Wombat poop is cube-shaped so it doesn\'t roll away.',
+  'Sharks existed before trees (by roughly 50 million years).',
+  'A group of flamingos is called a "flamboyance".',
+  'Sea otters hold hands while sleeping so they don\'t drift apart.',
+  'The shortest war in history lasted only 38 to 45 minutes.',
+];
+
+const FALLBACK_ADVICE = [
+  'Drink a glass of water before sending that risky text.',
+  'If it won\'t matter in five years, don\'t spend more than five minutes stressing over it.',
+  'Back up your files before your hard drive teaches you a life lesson.',
+  'Go to sleep at a normal hour tonight — future you is begging.',
+  'Never go grocery shopping while hungry.',
+  'Take a 10-minute walk before deciding to rewrite your entire project.',
+];
+
+const FALLBACK_TRIVIA = [
+  { category: 'Gaming', question: 'What is the best-selling video game of all time?', correct: 'Minecraft', wrong: ['Tetris', 'GTA V', 'Wii Sports'] },
+  { category: 'Tech', question: 'What year was Discord first publicly released?', correct: '2015', wrong: ['2013', '2017', '2019'] },
+  { category: 'Science', question: 'Which planet in our solar system has the most moons?', correct: 'Saturn', wrong: ['Jupiter', 'Uranus', 'Neptune'] },
+  { category: 'General', question: 'What is the capital city of Japan?', correct: 'Tokyo', wrong: ['Kyoto', 'Osaka', 'Seoul'] },
+  { category: 'Pop Culture', question: 'In SpongeBob SquarePants, what is the name of Mr. Krabs\' restaurant?', correct: 'The Krusty Krab', wrong: ['The Chum Bucket', 'Salty Spitoon', 'Weenie Hut Jr\'s'] },
+];
+
+const CONCH_ANSWERS = [
+  'Maybe someday.',
+  'Nothing.',
+  'Neither.',
+  'I don\'t think so.',
+  'No.',
+  'Yes.',
+  'Try asking again.',
+  'Absolutely not, sit down.',
+  'Go touch grass first, then ask again.',
+  'The conch is on lunch break.',
+];
+
+const EIGHT_BALL = [
+  'Yes — lock it in.', 'Definitely.', 'Signs point to yes.', 'Without a doubt.',
+  'Ask again later.', 'Better not tell you now.', 'Concentrate and ask again.',
+  'Not a chance.', 'My sources say no.', 'Very doubtful.', 'Bro... no.', 'Outlook looks sketchy.',
+];
+
+function decodeHtml(str) {
+  return String(str || '')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&eacute;/g, 'é');
+}
+
+function deterministicScore(seed) {
+  const digest = crypto.createHash('sha256').update(seed.toLowerCase()).digest();
+  return digest[0] % 101;
+}
+
+function progressBar(pct) {
+  const filled = Math.round(pct / 10);
+  return '█'.repeat(filled) + '░'.repeat(10 - filled);
+}
+
+function mockCase(text) {
+  let flip = true;
+  return [...String(text)].map(ch => {
+    if (!/[a-z]/i.test(ch)) return ch;
+    flip = !flip;
+    return flip ? ch.toUpperCase() : ch.toLowerCase();
+  }).join('');
+}
+
+function owoify(text) {
+  const faces = [' (・`ω´・)', ' ;;w;;', ' owo', ' UwU', ' >w<', ' ^w^'];
+  return String(text)
+    .replace(/[rl]/g, 'w')
+    .replace(/[RL]/g, 'W')
+    .replace(/n([aeiou])/gi, (_, v) => `ny${v}`)
+    .replace(/ove/gi, 'uv')
+    .replace(/!+/g, () => pick(faces));
+}
+
+function emojify(text) {
+  const nums = { '0': '0️⃣', '1': '1️⃣', '2': '2️⃣', '3': '3️⃣', '4': '4️⃣', '5': '5️⃣', '6': '6️⃣', '7': '7️⃣', '8': '8️⃣', '9': '9️⃣', '!': '❗', '?': '❓' };
+  return [...String(text).toLowerCase().slice(0, 80)].map(ch => {
+    if (ch >= 'a' && ch <= 'z') return `:regional_indicator_${ch}:`;
+    if (nums[ch]) return nums[ch];
+    if (ch === ' ') return '   ';
+    return ch;
+  }).join(' ');
+}
+
+function generatePassword(len = 20) {
+  const size = Math.max(8, Math.min(64, Math.floor(Number(len) || 20)));
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*-_+=';
+  let out = '';
+  for (let i = 0; i < size; i++) out += chars[crypto.randomInt(chars.length)];
+  return out;
+}
+
+function shipName(a, b) {
+  const x = a.trim().replace(/\s+/g, '');
+  const y = b.trim().replace(/\s+/g, '');
+  const left = x.slice(0, Math.max(2, Math.ceil(x.length / 2)));
+  const right = y.slice(Math.floor(y.length / 2));
+  return (left + right).slice(0, 24);
+}
+
+const SLOT_SYMBOLS = ['🍒', '🍋', '🔔', '🍇', '💎', '7️⃣'];
+
+// Unified command catalog (drives both Discord SlashCommandBuilder AND Web Command Center)
+const COMMAND_SPECS = [
+  // Comedy
+  {
+    name: 'joke', category: 'comedy', label: 'Joke', description: 'Actually funny jokes with style options',
+    options: [{ name: 'style', type: 'choice', description: 'Joke style', required: false,
+      choices: [
+        { name: 'Random Mix', value: 'any' },
+        { name: 'Two-Part Twist', value: 'twopart' },
+        { name: 'Programming', value: 'programming' },
+        { name: 'One-Liner', value: 'oneliner' },
+        { name: 'Pun', value: 'pun' },
+        { name: 'Classic Dad', value: 'dad' },
+      ] }],
+  },
+  {
+    name: 'meme', category: 'comedy', label: 'Meme', description: 'Fresh safe meme from Reddit',
+    options: [{ name: 'feed', type: 'choice', description: 'Subreddit', required: false,
+      choices: [
+        { name: 'Wholesome', value: 'wholesomememes' },
+        { name: 'Memes', value: 'memes' },
+        { name: 'Programmer Humor', value: 'ProgrammerHumor' },
+        { name: 'me_irl', value: 'me_irl' },
+      ] }],
+  },
+  {
+    name: 'roast', category: 'comedy', label: 'Roast', description: 'Playful friendly burn for someone',
+    options: [{ name: 'target', type: 'string', description: 'Name or user', required: false, maxLength: 60 }],
+  },
+  {
+    name: 'showerthought', category: 'comedy', label: 'Shower Thought', description: 'Random brain-melting thought',
+    options: [],
+  },
+  {
+    name: 'quote', category: 'comedy', label: 'Quote', description: 'Witty or iconic quote',
+    options: [],
+  },
+  {
+    name: 'advice', category: 'comedy', label: 'Advice', description: 'Surprisingly real life advice',
+    options: [],
+  },
+
+  // Games & Party
+  {
+    name: 'trivia', category: 'games', label: 'Trivia', description: 'Multiple-choice trivia with hidden answer',
+    options: [{ name: 'category', type: 'choice', description: 'Category', required: false,
+      choices: [
+        { name: 'Any', value: 'any' },
+        { name: 'Gaming', value: '15' },
+        { name: 'Tech & Computers', value: '18' },
+        { name: 'Movies', value: '11' },
+        { name: 'Music', value: '12' },
+        { name: 'Science', value: '17' },
+        { name: 'General', value: '9' },
+      ] }],
+  },
+  {
+    name: 'slots', category: 'games', label: 'Slots', description: 'Spin the emoji slot machine',
+    options: [],
+  },
+  {
+    name: 'wouldyourather', category: 'games', label: 'Would You Rather', description: 'Tough two-choice question (adds reactions)',
+    options: [],
+  },
+  {
+    name: 'truthordare', category: 'games', label: 'Truth or Dare', description: 'Party game prompt for voice calls',
+    options: [{ name: 'mode', type: 'choice', description: 'Truth, dare, or random', required: false,
+      choices: [
+        { name: 'Random', value: 'random' },
+        { name: 'Truth', value: 'truth' },
+        { name: 'Dare', value: 'dare' },
+      ] }],
+  },
+  {
+    name: 'neverhavei', category: 'games', label: 'Never Have I Ever', description: 'Classic hangout confession prompt',
+    options: [],
+  },
+  {
+    name: '8ball', category: 'games', label: 'Magic 8 Ball', description: 'Ask the magic 8 ball a question',
+    options: [{ name: 'question', type: 'string', description: 'Your question', required: true, maxLength: 200 }],
+  },
+  {
+    name: 'magicconch', category: 'games', label: 'Magic Conch', description: 'Sarcastic conch shell wisdom',
+    options: [{ name: 'question', type: 'string', description: 'Your question', required: true, maxLength: 200 }],
+  },
+  {
+    name: 'coinflip', category: 'games', label: 'Coin Flip', description: 'Flip a coin',
+    options: [],
+  },
+  {
+    name: 'dice', category: 'games', label: 'Dice Roll', description: 'Roll a custom die (2–1000 sides)',
+    options: [{ name: 'sides', type: 'integer', description: 'Default 6', required: false, min: 2, max: 1000 }],
+  },
+  {
+    name: 'rps', category: 'games', label: 'Rock Paper Scissors', description: 'Play RPS against the bot',
+    options: [{ name: 'move', type: 'choice', description: 'Your move', required: true,
+      choices: [
+        { name: 'Rock', value: 'rock' },
+        { name: 'Paper', value: 'paper' },
+        { name: 'Scissors', value: 'scissors' },
+      ] }],
+  },
+  {
+    name: 'choose', category: 'games', label: 'Choose', description: 'Pick randomly between comma-separated choices',
+    options: [{ name: 'options', type: 'string', description: 'Separate with commas', required: true, maxLength: 200 }],
+  },
+  {
+    name: 'poll', category: 'games', label: 'Poll', description: 'Create a 24-hour poll (2–10 options)',
+    options: [
+      { name: 'question', type: 'string', description: 'Poll question', required: true, maxLength: 200 },
+      { name: 'options', type: 'string', description: '2 to 10 choices, separated by commas', required: true, maxLength: 200 },
+    ],
+  },
+
+  // Social
+  {
+    name: 'compliment', category: 'social', label: 'Compliment', description: 'Hype up a friend',
+    options: [{ name: 'target', type: 'string', description: 'Name or user', required: false, maxLength: 60 }],
+  },
+  {
+    name: 'pickup', category: 'social', label: 'Pickup Line', description: 'Smooth or painfully cheesy line',
+    options: [{ name: 'target', type: 'string', description: 'Name or user', required: false, maxLength: 60 }],
+  },
+  {
+    name: 'ship', category: 'social', label: 'Ship Meter', description: 'Compatibility score & ship name',
+    options: [
+      { name: 'first', type: 'string', description: 'First person', required: true, maxLength: 50 },
+      { name: 'second', type: 'string', description: 'Second person', required: true, maxLength: 50 },
+    ],
+  },
+  {
+    name: 'rate', category: 'social', label: 'Rate', description: 'Rate anything out of 10',
+    options: [{ name: 'thing', type: 'string', description: 'What to rate', required: true, maxLength: 100 }],
+  },
+  {
+    name: 'vibe', category: 'social', label: 'Vibe Check', description: 'Inspect current aura & vibe score',
+    options: [{ name: 'target', type: 'string', description: 'Who to scan', required: false, maxLength: 60 }],
+  },
+
+  // Text tools
+  {
+    name: 'mock', category: 'text', label: 'Mock Case', description: 'sPoNgEbOb mOcKiNg cAsE converter',
+    options: [{ name: 'text', type: 'string', description: 'Text to mock', required: true, maxLength: 300 }],
+  },
+  {
+    name: 'clap', category: 'text', label: 'Clap Text', description: 'Add 👏 between every word',
+    options: [{ name: 'text', type: 'string', description: 'Text to emphasize', required: true, maxLength: 300 }],
+  },
+  {
+    name: 'reverse', category: 'text', label: 'Reverse Text', description: 'Flip any sentence backwards',
+    options: [{ name: 'text', type: 'string', description: 'Text to reverse', required: true, maxLength: 300 }],
+  },
+  {
+    name: 'owoify', category: 'text', label: 'OwOify', description: 'Turn normal text into chaotic UwU speak',
+    options: [{ name: 'text', type: 'string', description: 'Text to transform', required: true, maxLength: 300 }],
+  },
+  {
+    name: 'emojify', category: 'text', label: 'Emojify', description: 'Convert letters to Discord block emojis',
+    options: [{ name: 'text', type: 'string', description: 'Text (up to 80 chars)', required: true, maxLength: 80 }],
+  },
+
+  // Animals
+  { name: 'cat', category: 'animals', label: 'Cat', description: 'Random cat picture or GIF', options: [] },
+  { name: 'dog', category: 'animals', label: 'Dog', description: 'Random dog picture', options: [] },
+  { name: 'shiba', category: 'animals', label: 'Shiba', description: 'Random Shiba Inu picture', options: [] },
+  { name: 'fox', category: 'animals', label: 'Fox', description: 'Random fox picture', options: [] },
+  { name: 'duck', category: 'animals', label: 'Duck', description: 'Random duck picture', options: [] },
+  { name: 'catboy', category: 'animals', label: 'Catboy', description: 'Safe-rated anime catboy picture', options: [] },
+
+  // Info & Tools
+  { name: 'fact', category: 'tools', label: 'Random Fact', description: 'Fun fact you didn\'t know today', options: [] },
+  {
+    name: 'define', category: 'tools', label: 'Define Word', description: 'Dictionary definition lookup',
+    options: [{ name: 'word', type: 'string', description: 'English word', required: true, maxLength: 50 }],
+  },
+  {
+    name: 'password', category: 'tools', label: 'Password Gen', description: 'Generate a strong random password',
+    options: [{ name: 'length', type: 'integer', description: '8 to 64 characters', required: false, min: 8, max: 64 }],
+    ephemeral: true,
+  },
+  { name: 'snipe', category: 'tools', label: 'Snipe', description: 'Show the last deleted message in channel', options: [], discordOnly: true },
+  {
+    name: 'afk', category: 'tools', label: 'Set AFK', description: 'Mark yourself as away',
+    options: [{ name: 'reason', type: 'string', description: 'Reason', required: false, maxLength: 200 }], discordOnly: true,
+  },
+  {
+    name: 'remindme', category: 'tools', label: 'Remind Me', description: 'Set a personal reminder',
+    options: [
+      { name: 'minutes', type: 'integer', description: 'From now', required: true, min: 1, max: 10080 },
+      { name: 'about', type: 'string', description: 'What to remind you of', required: true, maxLength: 200 },
+    ], discordOnly: true,
+  },
+  { name: 'avatar', category: 'info', label: 'Avatar', description: 'Show a user avatar', discordOnly: true,
+    options: [{ name: 'user', type: 'user', description: 'Whose avatar', required: false }] },
+  { name: 'userinfo', category: 'info', label: 'User Info', description: 'Show Discord user details', discordOnly: true,
+    options: [{ name: 'user', type: 'user', description: 'Who', required: false }] },
+  { name: 'serverinfo', category: 'info', label: 'Server Info', description: 'Show server member count & age', discordOnly: true, options: [] },
+  { name: 'ping', category: 'info', label: 'Ping', description: 'Check bot WebSocket latency', discordOnly: true, options: [] },
+  { name: 'help', category: 'info', label: 'Help', description: 'List all available commands', options: [] },
+];
+
+// Build Discord SlashCommandBuilder definitions from COMMAND_SPECS
+// Discord caps global/guild slash commands at 100; we have ~40 total including owner commands.
+const commands = COMMAND_SPECS.map(spec => {
+  const builder = new SlashCommandBuilder().setName(spec.name).setDescription(spec.description.slice(0, 100));
+  for (const opt of spec.options) {
+    if (opt.type === 'string') {
+      builder.addStringOption(o => {
+        o.setName(opt.name).setDescription(opt.description).setRequired(Boolean(opt.required));
+        if (opt.maxLength) o.setMaxLength(opt.maxLength);
+        return o;
+      });
+    } else if (opt.type === 'integer') {
+      builder.addIntegerOption(o => {
+        o.setName(opt.name).setDescription(opt.description).setRequired(Boolean(opt.required));
+        if (opt.min !== undefined) o.setMinValue(opt.min);
+        if (opt.max !== undefined) o.setMaxValue(opt.max);
+        return o;
+      });
+    } else if (opt.type === 'choice') {
+      builder.addStringOption(o => o
+        .setName(opt.name)
+        .setDescription(opt.description)
+        .setRequired(Boolean(opt.required))
+        .addChoices(...opt.choices.map(c => ({ name: c.name, value: c.value }))));
+    } else if (opt.type === 'user') {
+      builder.addUserOption(o => o.setName(opt.name).setDescription(opt.description).setRequired(Boolean(opt.required)));
+    }
+  }
+  return builder;
+});
+
+const names = new Set(COMMAND_SPECS.map(c => c.name));
+const catalog = COMMAND_SPECS.map(c => ({
+  name: c.name,
+  category: c.category,
+  label: c.label,
+  description: c.description,
+  options: c.options,
+  discordOnly: Boolean(c.discordOnly),
+  ephemeral: Boolean(c.ephemeral),
+}));
 
 const pictures = {
   cat: async () => {
-    const gif = Math.random() < 0.5 ? '&mime_types=gif' : '';
+    const gif = Math.random() < 0.45 ? '&mime_types=gif' : '';
     try {
       return (await getJson(`https://api.thecatapi.com/v1/images/search?limit=1${gif}`))[0].url;
     } catch {
-      return `https://cataas.com/cat?random=${Date.now()}`; // backup source
+      return `https://cataas.com/cat?random=${Date.now()}`;
     }
   },
   catboy: async () => {
@@ -88,117 +684,486 @@ const pictures = {
     return data.image.original.url;
   },
   dog: async () => (await getJson('https://dog.ceo/api/breeds/image/random')).message,
+  shiba: async () => (await getJson('https://dog.ceo/api/breed/shiba/images/random')).message,
   fox: async () => (await getJson('https://randomfox.ca/floof/')).image,
+  duck: async () => (await getJson('https://random-d.uk/api/v2/random')).url,
 };
 
-async function handle(i, { config, save }) {
-  const name = i.commandName;
-  const nope = content => i.reply({ content, flags: MessageFlags.Ephemeral });
-  const quiet = { parse: [] };
-  const finish = async payload => {
-    await i.reply(LOADING[name]);
-    await sleep(DELAY);
-    return i.editReply(payload);
-  };
-  const say = content => finish({ content, allowedMentions: quiet });
-  const show = embed => finish({ content: '', embeds: [embed] });
+// Shared command runner returning a structured payload usable by BOTH web UI and Discord
+async function executeLocal(name, args = {}, context = {}) {
+  const actor = context.actor || 'You';
+  const target = String(args.target || '').trim().slice(0, 60) || actor;
 
-  if (Date.now() - (cooldown.get(i.user.id) || 0) < 3000) return nope('Slow down a little.');
-  cooldown.set(i.user.id, Date.now());
-
-  if (pictures[name] || name === 'meme' || name === 'joke') {
-    await i.reply(LOADING[name]);
-    const started = Date.now();
-    const done = async payload => {
-      await sleep(DELAY - (Date.now() - started));
-      return i.editReply(payload);
+  if (name === 'help') {
+    const lines = COMMAND_SPECS.map(c => `/${c.name} — ${c.description}`);
+    return {
+      ok: true,
+      name,
+      title: `Command List (${COMMAND_SPECS.length})`,
+      embed: {
+        title: `What I can do (${COMMAND_SPECS.length} commands)`,
+        color: pickColor(),
+        description: COMMAND_SPECS.map(c => `**/${c.name}** — ${c.description}`).join('\n').slice(0, 4000),
+      },
+      text: lines.join('\n'),
     };
+  }
+
+  if (name === 'joke') {
+    const j = await getSmartJoke(args.style || 'any');
+    return {
+      ok: true,
+      name,
+      title: 'Joke',
+      source: j.source,
+      embed: { title: 'Joke', description: j.text, color: pickColor(), footer: j.source },
+      text: j.text,
+    };
+  }
+
+  if (name === 'meme') {
+    const allowed = ['wholesomememes', 'memes', 'ProgrammerHumor', 'me_irl'];
+    const sub = allowed.includes(args.feed) ? args.feed : pick(['wholesomememes', 'memes', 'ProgrammerHumor']);
     try {
-      if (name === 'joke') return await done((await getJson('https://icanhazdadjoke.com/')).joke);
-      if (name === 'meme') {
-        // Try a few times to get a safe one
-        for (let n = 0; n < 4; n++) {
-          const m = await getJson('https://meme-api.com/gimme/wholesomememes');
-          if (!m.nsfw && !m.spoiler) {
-            return await done({ content: '', embeds: [card(m.title.slice(0, 256)).setURL(m.postLink).setImage(m.url)] });
-          }
+      for (let n = 0; n < 4; n++) {
+        const m = await getJson(`https://meme-api.com/gimme/${sub}`);
+        if (!m.nsfw && !m.spoiler && m.url) {
+          return {
+            ok: true,
+            name,
+            title: m.title.slice(0, 256),
+            embed: { title: m.title.slice(0, 256), url: m.postLink, image: m.url, color: pickColor(), footer: `r/${m.subreddit || sub}` },
+            text: `${m.title}\n${m.postLink || ''}`.trim(),
+          };
         }
-        return await done('No safe meme found, try again.');
       }
-      const title = { cat: '🐱 Meow!', catboy: '😺 Catboy found!', dog: '🐶 Woof!', fox: '🦊 Fox!' }[name];
-      return await done({ content: '', embeds: [card(title).setImage(await pictures[name]())] });
-    } catch (err) {
-      console.error(err.message);
-      return done('That website is not answering, try again soon.');
+      return { ok: false, error: 'No safe meme found right now. Try again.' };
+    } catch {
+      return { ok: false, error: 'Meme service is unreachable right now. Try again soon.' };
     }
   }
 
-  if (name === 'help') {
-    return show(card('What I can do').setDescription(commands.map(c => `**/${c.name}** ${c.description}`).join('\n')));
+  if (pictures[name]) {
+    const titles = { cat: 'Meow!', catboy: 'Catboy', dog: 'Woof!', shiba: 'Shiba!', fox: 'Fox!', duck: 'Quack!' };
+    try {
+      const url = await pictures[name]();
+      return {
+        ok: true,
+        name,
+        title: titles[name],
+        embed: { title: titles[name], image: url, color: pickColor() },
+        text: url,
+      };
+    } catch {
+      return { ok: false, error: 'Image service did not answer. Try again soon.' };
+    }
   }
+
+  if (name === 'roast') {
+    const line = pick(ROASTS).replaceAll('{t}', target);
+    return { ok: true, name, title: `Roast for ${target}`, embed: { title: `Roast · ${target}`, description: line, color: 0xef4444 }, text: line };
+  }
+
+  if (name === 'compliment') {
+    const line = pick(COMPLIMENTS).replaceAll('{t}', target);
+    return { ok: true, name, title: `Compliment for ${target}`, embed: { title: `Compliment · ${target}`, description: line, color: 0x22c55e }, text: line };
+  }
+
+  if (name === 'pickup') {
+    const prefix = args.target ? `Hey ${target} — ` : '';
+    const line = prefix + pick(PICKUPS);
+    return { ok: true, name, title: 'Pickup Line', embed: { title: 'Pickup Line', description: line, color: 0xec4899 }, text: line };
+  }
+
+  if (name === 'wouldyourather') {
+    const [a, b] = pick(WOULD_YOU_RATHER);
+    const desc = `1️⃣ ${a}\n\n2️⃣ ${b}`;
+    return {
+      ok: true,
+      name,
+      title: 'Would You Rather',
+      embed: { title: 'Would You Rather', description: desc, color: 0x5865f2, footer: 'React 1️⃣ or 2️⃣ to vote' },
+      reactions: ['1️⃣', '2️⃣'],
+      text: `Would you rather:\n1. ${a}\n2. ${b}`,
+    };
+  }
+
+  if (name === 'truthordare') {
+    const requested = args.mode || 'random';
+    const type = requested === 'truth' ? 'truth' : requested === 'dare' ? 'dare' : pick(['truth', 'dare']);
+    const prompt = type === 'truth' ? pick(TRUTHS) : pick(DARES);
+    const label = type === 'truth' ? 'Truth' : 'Dare';
+    return { ok: true, name, title: label, embed: { title: label, description: prompt, color: type === 'truth' ? 0x06b6d4 : 0xf59e0b }, text: `${label}: ${prompt}` };
+  }
+
+  if (name === 'neverhavei') {
+    const line = pick(NEVER_HAVE_I);
+    return { ok: true, name, title: 'Never Have I Ever', embed: { title: 'Never Have I Ever', description: line, color: 0x5865f2, footer: 'React ✅ if you have, ❌ if not' }, reactions: ['✅', '❌'], text: line };
+  }
+
+  if (name === 'trivia') {
+    let q;
+    const catParam = /^\d+$/.test(String(args.category || '')) ? `&category=${args.category}` : '';
+    try {
+      const data = await getJson(`https://opentdb.com/api.php?amount=1&type=multiple${catParam}`, 5000);
+      const item = data?.results?.[0];
+      if (item) {
+        q = {
+          category: decodeHtml(item.category),
+          question: decodeHtml(item.question),
+          correct: decodeHtml(item.correct_answer),
+          wrong: item.incorrect_answers.map(decodeHtml),
+        };
+      }
+    } catch {}
+    if (!q) q = pick(FALLBACK_TRIVIA);
+    const options = [q.correct, ...q.wrong].sort(() => Math.random() - 0.5);
+    const letters = ['A', 'B', 'C', 'D'];
+    const answerLetter = letters[options.indexOf(q.correct)];
+    const formattedOptions = options.map((o, idx) => `**${letters[idx]}.** ${o}`).join('\n');
+    return {
+      ok: true,
+      name,
+      title: `Trivia · ${q.category}`,
+      reveal: `${answerLetter}. ${q.correct}`,
+      embed: {
+        title: `Trivia · ${q.category}`,
+        description: `${q.question}\n\n${formattedOptions}\n\nAnswer: ||${answerLetter}. ${q.correct}||`,
+        color: 0x5865f2,
+      },
+      text: `${q.question}\n${options.map((o, idx) => `${letters[idx]}. ${o}`).join('\n')}`,
+    };
+  }
+
+  if (name === 'showerthought') {
+    const line = pick(SHOWER_THOUGHTS);
+    return { ok: true, name, title: 'Shower Thought', embed: { title: 'Shower Thought', description: line, color: 0x06b6d4 }, text: line };
+  }
+
+  if (name === 'quote') {
+    const [q, by] = pick(QUOTES);
+    return { ok: true, name, title: 'Quote', embed: { title: 'Quote', description: `${q}\n— ${by}`, color: 0x5865f2 }, text: `${q} — ${by}` };
+  }
+
+  if (name === 'fact') {
+    let text;
+    try {
+      const data = await getJson('https://uselessfacts.jsph.pl/api/v2/facts/random?language=en', 4500);
+      text = data?.text;
+    } catch {}
+    if (!text) text = pick(FALLBACK_FACTS);
+    return { ok: true, name, title: 'Random Fact', embed: { title: 'Random Fact', description: text, color: 0x22c55e }, text };
+  }
+
+  if (name === 'advice') {
+    let text;
+    try {
+      const data = await getJson('https://api.adviceslip.com/advice', 4500);
+      text = data?.slip?.advice;
+    } catch {}
+    if (!text) text = pick(FALLBACK_ADVICE);
+    return { ok: true, name, title: 'Life Advice', embed: { title: 'Advice', description: text, color: 0x22c55e }, text };
+  }
+
+  if (name === 'define') {
+    const word = String(args.word || '').trim().toLowerCase().replace(/[^a-z\s-]/g, '').slice(0, 50);
+    if (!word) return { ok: false, error: 'Enter an English word first.' };
+    try {
+      const data = await getJson(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`, 5000);
+      const entry = data?.[0];
+      const meaning = entry?.meanings?.[0];
+      const def = meaning?.definitions?.[0];
+      if (!def) throw new Error('Not found');
+      const desc = `**${meaning.partOfSpeech || 'word'}**\n${def.definition}${def.example ? `\n\nExample: *"${def.example}"*` : ''}`;
+      return { ok: true, name, title: entry.word, embed: { title: `Definition · ${entry.word}`, description: desc, color: 0x5865f2 }, text: `${entry.word} (${meaning.partOfSpeech}): ${def.definition}` };
+    } catch {
+      return { ok: false, error: `No definition found for "${word}".` };
+    }
+  }
+
   if (name === '8ball') {
-    const answers = ['Yes', 'No', 'Definitely', 'Ask again later', 'Not a chance', 'Looks good', 'Doubtful'];
-    return show(card('🎱 Magic 8 Ball').addFields(
-      { name: 'Question', value: i.options.getString('question') },
-      { name: 'Answer', value: pick(answers) }));
+    const question = String(args.question || '').trim().slice(0, 200);
+    if (!question) return { ok: false, error: 'Ask a question first.' };
+    const answer = pick(EIGHT_BALL);
+    return {
+      ok: true,
+      name,
+      title: 'Magic 8 Ball',
+      embed: { title: 'Magic 8 Ball', color: 0x5865f2, fields: [{ name: 'Question', value: question }, { name: 'Answer', value: answer }] },
+      text: `Q: ${question}\nA: ${answer}`,
+    };
   }
-  if (name === 'coinflip') return say(`🪙 ${pick(['Heads', 'Tails'])}!`);
+
+  if (name === 'magicconch') {
+    const question = String(args.question || '').trim().slice(0, 200);
+    if (!question) return { ok: false, error: 'Ask a question first.' };
+    const answer = pick(CONCH_ANSWERS);
+    return {
+      ok: true,
+      name,
+      title: 'Magic Conch',
+      embed: { title: 'Magic Conch Shell', color: 0x06b6d4, fields: [{ name: 'Question', value: question }, { name: 'Verdict', value: answer }] },
+      text: `Q: ${question}\nShell: ${answer}`,
+    };
+  }
+
+  if (name === 'coinflip') {
+    const result = pick(['Heads', 'Tails']);
+    return { ok: true, name, title: 'Coin Flip', text: `🪙 **${result}**!` };
+  }
+
   if (name === 'dice') {
-    const sides = i.options.getInteger('sides') || 6;
-    return say(`🎲 You rolled **${1 + Math.floor(Math.random() * sides)}** (1-${sides})`);
+    const sides = Math.max(2, Math.min(1000, Math.floor(Number(args.sides) || 6)));
+    const roll = 1 + Math.floor(Math.random() * sides);
+    return { ok: true, name, title: 'Dice Roll', text: `🎲 You rolled **${roll}** (1–${sides})` };
   }
+
   if (name === 'rps') {
     const moves = ['rock', 'paper', 'scissors'];
-    const you = i.options.getString('move');
+    const you = String(args.move || '').toLowerCase();
+    if (!moves.includes(you)) return { ok: false, error: 'Pick rock, paper, or scissors.' };
     const me = pick(moves);
     const diff = (moves.indexOf(you) - moves.indexOf(me) + 3) % 3;
-    return say(`You: **${you}**, me: **${me}**. ${['Draw!', 'You win!', 'I win!'][diff]}`);
+    const outcome = ['Draw!', 'You win!', 'I win!'][diff];
+    return { ok: true, name, title: 'Rock Paper Scissors', text: `You: **${you}** · Me: **${me}** — **${outcome}**` };
   }
+
   if (name === 'choose') {
-    const options = split(i.options.getString('options'));
-    return options.length < 2 ? nope('Give at least two choices.') : say(`🤔 I choose **${pick(options)}**`);
+    const options = splitList(args.options);
+    if (options.length < 2) return { ok: false, error: 'Give at least two choices separated by commas.' };
+    return { ok: true, name, title: 'Choice', text: `I choose **${pick(options)}**` };
   }
+
   if (name === 'poll') {
-    const options = split(i.options.getString('options'));
-    if (options.length < 2 || options.length > 10) return nope('Give 2 to 10 choices.');
-    // A poll cannot be edited into a message, so send it and remove the loading text
-    await i.reply(LOADING.poll);
-    await sleep(DELAY);
-    await i.followUp({ poll: {
-      question: { text: i.options.getString('question') },
-      answers: options.map(o => ({ text: o.slice(0, 55) })),
-      duration: 24,
-      allowMultiselect: false,
-    } });
-    return i.deleteReply();
+    const question = String(args.question || '').trim().slice(0, 200);
+    const options = splitList(args.options).slice(0, 10);
+    if (!question) return { ok: false, error: 'Enter a poll question.' };
+    if (options.length < 2) return { ok: false, error: 'Give 2 to 10 choices separated by commas.' };
+    return {
+      ok: true,
+      name,
+      title: 'Poll',
+      poll: { question, options: options.map(o => o.slice(0, 55)) },
+      text: `Poll: ${question}\n${options.map((o, idx) => `${idx + 1}. ${o}`).join('\n')}`,
+    };
   }
+
+  if (name === 'ship') {
+    const first = String(args.first || '').trim().slice(0, 50);
+    const second = String(args.second || '').trim().slice(0, 50);
+    if (!first || !second) return { ok: false, error: 'Enter two names to ship.' };
+    const ordered = [first.toLowerCase(), second.toLowerCase()].sort().join(':');
+    const score = deterministicScore(ordered);
+    const verdict = score >= 90 ? 'Soulmates. Book the venue.'
+      : score >= 70 ? 'Serious chemistry going on here.'
+      : score >= 50 ? 'Could work with good playlists and snacks.'
+      : score >= 25 ? 'Better as teammates than soulmates.'
+      : 'Pure chaos. Keep them in separate channels.';
+    const combined = shipName(first, second);
+    const desc = `${first} + ${second} → **${combined}**\n\n\`${progressBar(score)}\` **${score}%**\n${verdict}`;
+    return { ok: true, name, title: `Ship · ${combined}`, embed: { title: `${combined} — ${score}%`, description: desc, color: score >= 70 ? 0xec4899 : 0x5865f2 }, text: `${combined}: ${score}% — ${verdict}` };
+  }
+
+  if (name === 'rate') {
+    const thing = String(args.thing || '').trim().slice(0, 100);
+    if (!thing) return { ok: false, error: 'Tell me what to rate.' };
+    const score = deterministicScore(`rate:${thing}`);
+    const stars = Math.max(0, Math.min(10, Math.round(score / 10)));
+    const note = stars >= 9 ? 'Certified masterpiece.'
+      : stars >= 7 ? 'Honestly pretty solid.'
+      : stars >= 5 ? 'Aggressively average.'
+      : stars >= 3 ? 'Needs a patch update.'
+      : 'Uninstall immediately.';
+    return { ok: true, name, title: 'Rating', text: `I rate **${thing}** a **${stars}/10** — ${note}` };
+  }
+
+  if (name === 'vibe') {
+    const score = Math.floor(Math.random() * 101);
+    const aura = pick(['Electric Cobalt', 'Midnight Emerald', 'Amber Chaos', 'Sleep-Deprived Silver', 'Solar Gold', 'Unbothered Violet']);
+    const mood = score >= 80 ? 'Peak energy' : score >= 55 ? 'Cruising nicely' : score >= 30 ? 'Running on caffeine' : 'Needs a nap & snacks';
+    return {
+      ok: true,
+      name,
+      title: `Vibe Check · ${target}`,
+      embed: {
+        title: `Vibe Check · ${target}`,
+        color: pickColor(),
+        description: `\`${progressBar(score)}\` **${score}%**\nAura: ${aura}\nStatus: ${mood}`,
+      },
+      text: `${target}: ${score}% vibe · ${aura} · ${mood}`,
+    };
+  }
+
+  if (name === 'slots') {
+    const a = pick(SLOT_SYMBOLS);
+    const b = pick(SLOT_SYMBOLS);
+    const c = pick(SLOT_SYMBOLS);
+    let verdict = 'No match — spin again!';
+    if (a === b && b === c) verdict = a === '7️⃣' ? 'MEGA JACKPOT!!!' : 'JACKPOT! Three of a kind!';
+    else if (a === b || b === c || a === c) verdict = 'Nice! Double match!';
+    return {
+      ok: true,
+      name,
+      title: 'Slots',
+      embed: { title: 'Slot Machine', description: `**[ ${a} | ${b} | ${c} ]**\n\n${verdict}`, color: a === b && b === c ? 0x22c55e : 0xf59e0b },
+      text: `[ ${a} | ${b} | ${c} ] — ${verdict}`,
+    };
+  }
+
+  if (name === 'mock') {
+    const input = String(args.text || '').trim().slice(0, 300);
+    if (!input) return { ok: false, error: 'Type some text first.' };
+    return { ok: true, name, title: 'Mock Case', text: mockCase(input) };
+  }
+
+  if (name === 'clap') {
+    const input = String(args.text || '').trim().slice(0, 300);
+    if (!input) return { ok: false, error: 'Type some text first.' };
+    return { ok: true, name, title: 'Clap Text', text: input.split(/\s+/).join(' 👏 ') + ' 👏' };
+  }
+
+  if (name === 'reverse') {
+    const input = String(args.text || '').trim().slice(0, 300);
+    if (!input) return { ok: false, error: 'Type some text first.' };
+    return { ok: true, name, title: 'Reversed', text: [...input].reverse().join('') };
+  }
+
+  if (name === 'owoify') {
+    const input = String(args.text || '').trim().slice(0, 300);
+    if (!input) return { ok: false, error: 'Type some text first.' };
+    return { ok: true, name, title: 'OwOified', text: owoify(input) };
+  }
+
+  if (name === 'emojify') {
+    const input = String(args.text || '').trim().slice(0, 80);
+    if (!input) return { ok: false, error: 'Type some text first.' };
+    return { ok: true, name, title: 'Emojified', text: emojify(input) };
+  }
+
+  if (name === 'password') {
+    const pw = generatePassword(args.length);
+    return { ok: true, name, title: 'Generated Password', ephemeral: true, text: pw };
+  }
+
+  return { ok: false, error: `Command "/${name}" runs inside Discord only.` };
+}
+
+function toDiscordEmbed(e) {
+  const emb = new EmbedBuilder().setColor(e.color || pickColor());
+  if (e.title) emb.setTitle(String(e.title).slice(0, 256));
+  if (e.description) emb.setDescription(String(e.description).slice(0, 4096));
+  if (e.url) emb.setURL(e.url);
+  if (e.image) emb.setImage(e.image);
+  if (e.thumbnail) emb.setThumbnail(e.thumbnail);
+  if (e.footer) emb.setFooter({ text: String(e.footer).slice(0, 2048) });
+  if (Array.isArray(e.fields)) emb.addFields(e.fields.slice(0, 25).map(f => ({ name: String(f.name).slice(0, 256), value: String(f.value).slice(0, 1024) })));
+  return emb;
+}
+
+const cooldown = new Map();
+
+async function handle(i, { config, save, snipes, trackCommand }) {
+  const name = i.commandName;
+  const nope = content => i.reply({ content, flags: MessageFlags.Ephemeral });
+
+  if (Date.now() - (cooldown.get(i.user.id) || 0) < 2000) return nope('Slow down a little.');
+  cooldown.set(i.user.id, Date.now());
+  if (trackCommand) trackCommand(name);
+
+  // Discord-only commands
   const user = i.options.getUser?.('user') || i.user;
-  if (name === 'avatar') return show(card(user.displayName).setImage(user.displayAvatarURL({ size: 512 })));
+  if (name === 'avatar') {
+    const emb = new EmbedBuilder().setTitle(user.displayName).setColor(pickColor()).setImage(user.displayAvatarURL({ size: 512 }));
+    return i.reply({ embeds: [emb] });
+  }
   if (name === 'userinfo') {
-    return show(card(user.displayName).setThumbnail(user.displayAvatarURL()).addFields(
-      { name: 'Username', value: user.username },
-      { name: 'Account created', value: `<t:${Math.floor(user.createdTimestamp / 1000)}:D>` }));
+    const emb = new EmbedBuilder().setTitle(user.displayName).setColor(pickColor()).setThumbnail(user.displayAvatarURL())
+      .addFields(
+        { name: 'Username', value: user.username },
+        { name: 'Account created', value: `<t:${Math.floor(user.createdTimestamp / 1000)}:D>` }
+      );
+    return i.reply({ embeds: [emb] });
   }
   if (name === 'serverinfo') {
-    return show(card(i.guild.name).setThumbnail(i.guild.iconURL()).addFields(
-      { name: 'Members', value: String(i.guild.memberCount) },
-      { name: 'Created', value: `<t:${Math.floor(i.guild.createdTimestamp / 1000)}:D>` }));
+    const emb = new EmbedBuilder().setTitle(i.guild.name).setColor(pickColor()).setThumbnail(i.guild.iconURL())
+      .addFields(
+        { name: 'Members', value: String(i.guild.memberCount) },
+        { name: 'Created', value: `<t:${Math.floor(i.guild.createdTimestamp / 1000)}:D>` }
+      );
+    return i.reply({ embeds: [emb] });
+  }
+  if (name === 'snipe') {
+    const s = snipes?.get(i.channelId);
+    if (!s) return nope('Nothing deleted recently in this channel.');
+    const emb = new EmbedBuilder().setAuthor({ name: s.author, iconURL: s.avatar || undefined })
+      .setDescription(s.text || '[attachment only]').setColor(0xf59e0b).setTimestamp(s.at);
+    return i.reply({ embeds: [emb], allowedMentions: { parse: [] } });
   }
   if (name === 'afk') {
-    (config.away ||= {})[`${i.guildId}:${i.user.id}`] = i.options.getString('reason') || 'AFK';
+    const reason = (i.options.getString('reason') || 'AFK').slice(0, 200);
+    (config.away ||= {})[`${i.guildId}:${i.user.id}`] = { reason, name: i.user.displayName, at: Date.now() };
     save();
-    return say(`💤 ${i.user.displayName} is now AFK.`);
+    return i.reply({ content: `💤 ${i.user.displayName} is now AFK: ${reason}`, allowedMentions: { parse: [] } });
   }
   if (name === 'remindme') {
     config.reminders ||= [];
-    if (config.reminders.filter(r => r.userId === i.user.id).length >= 5) return nope('You already have 5 waiting.');
+    if (config.reminders.filter(r => r.userId === i.user.id).length >= 5) return nope('You already have 5 reminders waiting.');
     const minutes = i.options.getInteger('minutes');
-    config.reminders.push({ guildId: i.guildId, channelId: i.channelId, userId: i.user.id,
-      text: i.options.getString('about'), at: Date.now() + minutes * 60_000 });
+    const text = i.options.getString('about');
+    config.reminders.push({
+      id: crypto.randomUUID(),
+      guildId: i.guildId,
+      channelId: i.channelId,
+      userId: i.user.id,
+      userName: i.user.displayName,
+      text,
+      at: Date.now() + minutes * 60_000,
+    });
     save();
-    return say(`⏰ I will remind you in ${minutes} minute(s).`);
+    return i.reply({ content: `⏰ I will remind you in ${minutes} minute(s).`, allowedMentions: { parse: [] } });
   }
-  if (name === 'ping') return say(`🏓 Pong! ${Math.round(i.client.ws.ping)} ms`);
+  if (name === 'ping') {
+    return i.reply(`🏓 Pong! **${Math.round(i.client.ws.ping)} ms**`);
+  }
+
+  // Unified commands using executeLocal
+  const args = {};
+  const spec = COMMAND_SPECS.find(c => c.name === name);
+  if (spec) {
+    for (const opt of spec.options) {
+      if (opt.type === 'integer') args[opt.name] = i.options.getInteger(opt.name);
+      else args[opt.name] = i.options.getString(opt.name);
+    }
+  }
+
+  const ephemeral = Boolean(spec?.ephemeral);
+  await i.deferReply(ephemeral ? { flags: MessageFlags.Ephemeral } : {});
+  const result = await executeLocal(name, args, { actor: i.user.displayName });
+
+  if (!result.ok) return i.editReply(result.error || 'Could not run that command.');
+
+  if (result.poll) {
+    await i.followUp({
+      poll: {
+        question: { text: result.poll.question },
+        answers: result.poll.options.map(o => ({ text: o.slice(0, 55) })),
+        duration: 24,
+        allowMultiselect: false,
+      },
+    });
+    return i.deleteReply().catch(() => {});
+  }
+
+  const payload = result.embed
+    ? { content: '', embeds: [toDiscordEmbed(result.embed)], allowedMentions: { parse: [] } }
+    : { content: name === 'password' ? `||\`${result.text}\`||` : result.text, allowedMentions: { parse: [] } };
+
+  const sent = await i.editReply(payload);
+  if (result.reactions && sent?.react) {
+    for (const emoji of result.reactions) {
+      await sent.react(emoji).catch(() => {});
+    }
+  }
 }
 
-module.exports = { commands, names, handle };
+module.exports = { commands, names, catalog, handle, executeLocal, toDiscordEmbed };
