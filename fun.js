@@ -449,6 +449,9 @@ const COMMAND_SPECS = [
         { name: 'Memes', value: 'memes' },
         { name: 'Programmer Humor', value: 'ProgrammerHumor' },
         { name: 'me_irl', value: 'me_irl' },
+        { name: 'Funny', value: 'funny' },
+        { name: 'Technically The Truth', value: 'technicallythetruth' },
+        { name: 'Antimeme', value: 'antimeme' },
       ] }],
   },
   {
@@ -669,24 +672,26 @@ const catalog = COMMAND_SPECS.map(c => ({
   ephemeral: Boolean(c.ephemeral),
 }));
 
-const MAX_SEEN_IMAGES = 150;
+const MAX_SEEN_IMAGES = 500;
+const POOL_CACHE_TTL_MS = 60 * 60 * 1000;
 const memorySeenImages = {};
+const poolCache = new Map();
 const isImageUrl = u => typeof u === 'string' && /^https?:\/\//i.test(u);
 const isStaticOrGifImage = u => isImageUrl(u) && /\.(jpe?g|png|gif|webp)(\?.*)?$/i.test(u);
-
-function normalizeImageKey(url) {
+const cleanTrackingParams = raw => {
   try {
-    const u = new URL(String(url));
-    // Strip cache-buster params so identical images do not look new
-    u.searchParams.delete('random');
-    u.searchParams.delete('t');
-    u.searchParams.delete('_');
+    const u = new URL(String(raw));
+    for (const p of ['random', 't', '_', 'utm_source', 'utm_campaign', 'utm_content']) u.searchParams.delete(p);
     u.hash = '';
     const qs = u.searchParams.toString();
     return u.origin + u.pathname + (qs ? `?${qs}` : '');
   } catch {
-    return String(url).trim().toLowerCase();
+    return String(raw).trim();
   }
+};
+
+function normalizeImageKey(url) {
+  return cleanTrackingParams(url).toLowerCase();
 }
 
 function getSeenBucket(name, config) {
@@ -714,7 +719,7 @@ function recycleOldestSeen(name, config, save) {
 }
 
 function pickFreshUrl(name, candidates, config, save) {
-  const unique = [...new Set(candidates.filter(isImageUrl))];
+  const unique = [...new Set(candidates.filter(isImageUrl).map(cleanTrackingParams))];
   if (!unique.length) return null;
   const fresh = unique.filter(u => !hasSeenImage(name, u, config));
   if (fresh.length) {
@@ -725,98 +730,203 @@ function pickFreshUrl(name, candidates, config, save) {
   return null;
 }
 
+async function getCachedList(key, loader) {
+  const hit = poolCache.get(key);
+  if (hit && Date.now() - hit.at < POOL_CACHE_TTL_MS && hit.items.length) return hit.items;
+  try {
+    const items = await loader();
+    if (Array.isArray(items) && items.length) {
+      poolCache.set(key, { at: Date.now(), items });
+      return items;
+    }
+  } catch {}
+  return hit?.items || [];
+}
+
+async function fetchRedditImages(subreddits, count = 15) {
+  const urls = [];
+  for (const sub of [...subreddits].sort(() => Math.random() - 0.5).slice(0, 2)) {
+    try {
+      const data = await getJson(`https://meme-api.com/gimme/${sub}/${count}`);
+      const list = Array.isArray(data?.memes) ? data.memes : (data?.url ? [data] : []);
+      for (const m of list) {
+        if (!m.nsfw && !m.spoiler && isStaticOrGifImage(m.url)) urls.push(m.url);
+      }
+    } catch {}
+  }
+  return urls;
+}
+
+async function fetchWikimediaCategoryImages(category, maxPages = 3) {
+  const urls = [];
+  let gcmcontinue = '';
+  for (let page = 0; page < maxPages; page++) {
+    const cont = gcmcontinue ? `&gcmcontinue=${encodeURIComponent(gcmcontinue)}` : '';
+    const data = await getJson(
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=categorymembers&gcmtitle=Category:${encodeURIComponent(category)}&gcmtype=file&gcmlimit=50&prop=imageinfo&iiprop=url|mime&iiurlwidth=1024&format=json${cont}`
+    );
+    const pages = Object.values(data?.query?.pages || {});
+    for (const p of pages) {
+      const info = p?.imageinfo?.[0];
+      if (!info) continue;
+      if (!/^image\/(jpeg|png|gif|webp)$/i.test(info.mime || '')) continue;
+      const url = cleanTrackingParams(info.thumburl || info.url);
+      if (isStaticOrGifImage(url)) urls.push(url);
+    }
+    gcmcontinue = data?.continue?.gcmcontinue || '';
+    if (!gcmcontinue) break;
+  }
+  return urls;
+}
+
 async function fetchUniqueImage(name, config, save) {
   const collected = [];
 
   if (name === 'cat') {
-    const wantGif = Math.random() < 0.4;
-    const gifParam = wantGif ? '&mime_types=gif' : '';
-    try {
-      const batch = await getJson(`https://api.thecatapi.com/v1/images/search?limit=10${gifParam}`);
-      const urls = (Array.isArray(batch) ? batch : []).map(item => item?.url).filter(isImageUrl);
-      collected.push(...urls);
-      const chosen = pickFreshUrl(name, urls, config, save);
-      if (chosen) return chosen;
-    } catch {}
-    // Backup source: CATAAS JSON metadata returns unique cat IDs
-    for (let i = 0; i < 4; i++) {
+    const wantGif = Math.random() < 0.35;
+    const sources = [
+      async () => {
+        const batch = await getJson(`https://api.thecatapi.com/v1/images/search?limit=20${wantGif ? '&mime_types=gif' : ''}`);
+        return (Array.isArray(batch) ? batch : []).map(item => item?.url).filter(isImageUrl);
+      },
+      async () => {
+        const skip = Math.floor(Math.random() * 1900);
+        const batch = await getJson(`https://cataas.com/api/cats?limit=30&skip=${skip}`);
+        return (Array.isArray(batch) ? batch : [])
+          .filter(c => c?.id || c?._id)
+          .map(c => `https://cataas.com/cat/${c.id || c._id}`);
+      },
+      async () => {
+        const d = await getJson('https://some-random-api.com/animal/cat');
+        return isImageUrl(d?.image) ? [d.image] : [];
+      },
+      async () => fetchRedditImages(['catpictures', 'cats'], 15),
+    ].sort(() => Math.random() - 0.5);
+
+    for (const load of sources) {
       try {
-        const data = await getJson(`https://cataas.com/cat${wantGif ? '/gif' : ''}?json=true`);
-        const url = data?.url
-          ? (data.url.startsWith('http') ? data.url : `https://cataas.com${data.url}`)
-          : (data?._id || data?.id ? `https://cataas.com/cat/${data._id || data.id}` : null);
-        if (isImageUrl(url)) {
-          collected.push(url);
-          if (!hasSeenImage(name, url, config)) {
-            markImageSeen(name, url, config, save);
-            return url;
-          }
-        }
+        const urls = await load();
+        collected.push(...urls);
+        const chosen = pickFreshUrl(name, urls, config, save);
+        if (chosen) return chosen;
       } catch {}
     }
   } else if (name === 'dog') {
-    try {
-      const batch = await getJson('https://dog.ceo/api/breeds/image/random/10');
-      const urls = Array.isArray(batch?.message) ? batch.message.filter(isImageUrl) : [];
-      collected.push(...urls);
-      const chosen = pickFreshUrl(name, urls, config, save);
-      if (chosen) return chosen;
-    } catch {}
-    for (let i = 0; i < 5; i++) {
+    const sources = [
+      async () => {
+        const batch = await getJson('https://dog.ceo/api/breeds/image/random/20');
+        return Array.isArray(batch?.message) ? batch.message.filter(isImageUrl) : [];
+      },
+      async () => {
+        const list = await getCachedList('random-dog-all', async () => {
+          const files = await getJson('https://random.dog/doggos');
+          return (Array.isArray(files) ? files : [])
+            .map(f => `https://random.dog/${f}`)
+            .filter(isStaticOrGifImage);
+        });
+        return list;
+      },
+      async () => {
+        const d = await getJson('https://some-random-api.com/animal/dog');
+        return isImageUrl(d?.image) ? [d.image] : [];
+      },
+    ].sort(() => Math.random() - 0.5);
+
+    for (const load of sources) {
       try {
-        const data = await getJson('https://random.dog/woof.json');
-        if (isStaticOrGifImage(data?.url)) {
-          collected.push(data.url);
-          if (!hasSeenImage(name, data.url, config)) {
-            markImageSeen(name, data.url, config, save);
-            return data.url;
-          }
-        }
+        const urls = await load();
+        collected.push(...urls);
+        const chosen = pickFreshUrl(name, urls, config, save);
+        if (chosen) return chosen;
       } catch {}
     }
   } else if (name === 'shiba') {
-    try {
-      const batch = await getJson('https://dog.ceo/api/breed/shiba/images/random/10');
-      const urls = Array.isArray(batch?.message) ? batch.message.filter(isImageUrl) : [];
-      collected.push(...urls);
-      const chosen = pickFreshUrl(name, urls, config, save);
-      if (chosen) return chosen;
-    } catch {}
-    try {
-      const backup = await getJson('https://shibe.online/api/shibes?count=10');
-      const urls = Array.isArray(backup) ? backup.filter(isImageUrl) : [];
-      collected.push(...urls);
-      const chosen = pickFreshUrl(name, urls, config, save);
-      if (chosen) return chosen;
-    } catch {}
-  } else if (name === 'fox') {
-    for (let i = 0; i < 8; i++) {
+    // Combine Wikimedia Category:Shiba_Inu (100+ photos) + Dog CEO shiba list (23) + Reddit shiba feeds
+    const sources = [
+      async () => getCachedList('wiki-shiba', () => fetchWikimediaCategoryImages('Shiba_Inu', 4)),
+      async () => getCachedList('dogceo-shiba', async () => {
+        const d = await getJson('https://dog.ceo/api/breed/shiba/images');
+        return Array.isArray(d?.message) ? d.message.filter(isImageUrl) : [];
+      }),
+      async () => fetchRedditImages(['shiba', 'ShibaInu'], 15),
+    ].sort(() => Math.random() - 0.5);
+
+    for (const load of sources) {
       try {
-        const data = await getJson('https://randomfox.ca/floof/');
-        if (isImageUrl(data?.image)) {
-          collected.push(data.image);
-          if (!hasSeenImage(name, data.image, config)) {
-            markImageSeen(name, data.image, config, save);
-            return data.image;
-          }
+        const urls = await load();
+        collected.push(...urls);
+        const chosen = pickFreshUrl(name, urls, config, save);
+        if (chosen) return chosen;
+      } catch {}
+    }
+  } else if (name === 'fox') {
+    // Combine full randomfox.ca catalog (1..123) + some-random-api + Reddit fox feeds
+    const sources = [
+      async () => Array.from({ length: 123 }, (_, idx) => `https://randomfox.ca/images/${idx + 1}.jpg`),
+      async () => fetchRedditImages(['EverythingFoxes', 'foxes'], 15),
+      async () => {
+        const urls = [];
+        for (let i = 0; i < 3; i++) {
+          const d = await getJson('https://some-random-api.com/animal/fox');
+          if (isImageUrl(d?.image)) urls.push(d.image);
         }
+        return urls;
+      },
+    ].sort(() => Math.random() - 0.5);
+
+    for (const load of sources) {
+      try {
+        const urls = await load();
+        collected.push(...urls);
+        const chosen = pickFreshUrl(name, urls, config, save);
+        if (chosen) return chosen;
       } catch {}
     }
   } else if (name === 'duck') {
-    for (let i = 0; i < 8; i++) {
+    // Full random-d.uk catalog has 879+ unique images & GIFs
+    const sources = [
+      async () => getCachedList('random-duck-all', async () => {
+        const data = await getJson('https://random-d.uk/api/v2/list');
+        const imgs = Array.isArray(data?.images) ? data.images : [];
+        const gifs = Array.isArray(data?.gifs) ? data.gifs : [];
+        return [...imgs.map(f => `https://random-d.uk/api/${f}`), ...gifs.map(f => `https://random-d.uk/api/${f}`)]
+          .filter(isStaticOrGifImage);
+      }),
+      async () => fetchRedditImages(['duck'], 15),
+    ];
+
+    for (const load of sources) {
       try {
-        const data = await getJson('https://random-d.uk/api/v2/random');
-        if (isImageUrl(data?.url)) {
-          collected.push(data.url);
-          if (!hasSeenImage(name, data.url, config)) {
-            markImageSeen(name, data.url, config, save);
-            return data.url;
-          }
-        }
+        const urls = await load();
+        collected.push(...urls);
+        const chosen = pickFreshUrl(name, urls, config, save);
+        if (chosen) return chosen;
       } catch {}
     }
   } else if (name === 'catboy') {
-    for (let i = 0; i < 6; i++) {
+    // Rotate across 3 huge Safebooru general-rated tag pools (~8,000–12,000+ SFW catboy images)
+    const tagPools = [
+      { tags: 'cat_ears+1boy+solo+-1girl+-female+rating:general', maxPid: 130 },
+      { tags: 'animal_ears+cat_boy+rating:general', maxPid: 70 },
+      { tags: 'cat_tail+1boy+solo+-1girl+rating:general', maxPid: 50 },
+    ].sort(() => Math.random() - 0.5);
+
+    for (const pool of tagPools) {
+      const pids = [Math.floor(Math.random() * pool.maxPid), Math.floor(Math.random() * Math.max(10, Math.floor(pool.maxPid / 3))), 0];
+      for (const pid of [...new Set(pids)]) {
+        try {
+          const posts = await getJson(`https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=40&pid=${pid}&tags=${pool.tags}`);
+          const urls = (Array.isArray(posts) ? posts : [])
+            .filter(p => p && isStaticOrGifImage(p.sample_url || p.file_url))
+            .map(p => p.sample_url || p.file_url);
+          collected.push(...urls);
+          const chosen = pickFreshUrl(name, urls, config, save);
+          if (chosen) return chosen;
+        } catch {}
+      }
+    }
+    // Backup source: Nekosia (small pool, safe-rated only)
+    for (let i = 0; i < 3; i++) {
       try {
         const data = await getJson('https://api.nekosia.cat/api/v1/images/catboy');
         if (data?.rating && data.rating !== 'safe') continue;
@@ -833,7 +943,7 @@ async function fetchUniqueImage(name, config, save) {
   }
 
   // If the entire recent pool was seen, recycle the oldest half so the command stays responsive
-  const fallbackPool = [...new Set(collected.filter(isImageUrl))];
+  const fallbackPool = [...new Set(collected.filter(isImageUrl).map(cleanTrackingParams))];
   if (fallbackPool.length) {
     recycleOldestSeen(name, config, save);
     const chosen = pick(fallbackPool);
@@ -879,14 +989,14 @@ async function executeLocal(name, args = {}, context = {}) {
   }
 
   if (name === 'meme') {
-    const allowed = ['wholesomememes', 'memes', 'ProgrammerHumor', 'me_irl'];
+    const allowed = ['wholesomememes', 'memes', 'ProgrammerHumor', 'me_irl', 'funny', 'technicallythetruth', 'antimeme'];
     const first = allowed.includes(args.feed) ? args.feed : pick(allowed);
     const order = [first, ...allowed.filter(s => s !== first).sort(() => Math.random() - 0.5)];
     const fallbackMemes = [];
 
     for (const sub of order) {
       try {
-        const data = await getJson(`https://meme-api.com/gimme/${sub}/10`);
+        const data = await getJson(`https://meme-api.com/gimme/${sub}/20`);
         const list = Array.isArray(data?.memes) ? data.memes : (data?.url ? [data] : []);
         const safeList = list.filter(m => !m.nsfw && !m.spoiler && isImageUrl(m.url));
         fallbackMemes.push(...safeList.map(m => ({ ...m, _sub: m.subreddit || sub })));
