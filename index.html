@@ -398,7 +398,11 @@ function render(d) {
     fill(f.alerts, s.alerts, g.text, 'Off');
     fill(f.inbox, s.inbox, g.text, 'Off');
     fill(f.where, f.where.value, g.text, 'Every channel');
-    list(f.rules, g.autoreacts, r => item(`${r.emoji}  ${r.word ? `"${r.word}"` : 'any message'}${r.channel ? ' in #' + r.channel : ''}`));
+    list(f.rules, g.autoreacts, r => {
+      const label = `${r.emoji}  ${r.word ? `"${r.word}"` : 'any message'}${r.channel ? ' in #' + r.channel : ''}`;
+      return item(label, button('✕', 'red', () => confirm(`Delete this auto react rule?\n\n${label}`) &&
+        act('autoreact', { guildId: g.id, remove: r.id }, 'Rule deleted')));
+    });
     f.chat.drawStickers(g.stickers);
     fill(f.reminder, s.reminder, g.text, 'Off');
     fill(f.sayTo, f.sayTo.value, g.text);
