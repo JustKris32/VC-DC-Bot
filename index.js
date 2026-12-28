@@ -881,7 +881,7 @@ async function handle(req, res) {
     const mode = body.mode === 'send' ? 'send' : 'preview';
     if (!fun.names.has(name)) return send(res, 400, { error: 'Unknown command.' });
 
-    const result = await fun.executeLocal(name, args, { actor: body.actor || 'Dashboard' });
+    const result = await fun.executeLocal(name, args, { actor: body.actor || 'Dashboard', config, save });
     if (!result.ok) return send(res, 400, { error: result.error || 'Command failed.' });
 
     trackCommand(name);

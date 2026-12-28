@@ -669,30 +669,187 @@ const catalog = COMMAND_SPECS.map(c => ({
   ephemeral: Boolean(c.ephemeral),
 }));
 
-const pictures = {
-  cat: async () => {
-    const gif = Math.random() < 0.45 ? '&mime_types=gif' : '';
+const MAX_SEEN_IMAGES = 150;
+const memorySeenImages = {};
+const isImageUrl = u => typeof u === 'string' && /^https?:\/\//i.test(u);
+const isStaticOrGifImage = u => isImageUrl(u) && /\.(jpe?g|png|gif|webp)(\?.*)?$/i.test(u);
+
+function normalizeImageKey(url) {
+  try {
+    const u = new URL(String(url));
+    // Strip cache-buster params so identical images do not look new
+    u.searchParams.delete('random');
+    u.searchParams.delete('t');
+    u.searchParams.delete('_');
+    u.hash = '';
+    const qs = u.searchParams.toString();
+    return u.origin + u.pathname + (qs ? `?${qs}` : '');
+  } catch {
+    return String(url).trim().toLowerCase();
+  }
+}
+
+function getSeenBucket(name, config) {
+  const store = (config && typeof config === 'object') ? (config.seenImages ||= {}) : memorySeenImages;
+  if (!Array.isArray(store[name])) store[name] = [];
+  return store[name];
+}
+
+function hasSeenImage(name, url, config) {
+  return getSeenBucket(name, config).includes(normalizeImageKey(url));
+}
+
+function markImageSeen(name, url, config, save) {
+  const bucket = getSeenBucket(name, config);
+  const key = normalizeImageKey(url);
+  if (!bucket.includes(key)) bucket.push(key);
+  while (bucket.length > MAX_SEEN_IMAGES) bucket.shift();
+  if (typeof save === 'function') save();
+}
+
+function recycleOldestSeen(name, config, save) {
+  const bucket = getSeenBucket(name, config);
+  if (bucket.length > 0) bucket.splice(0, Math.ceil(bucket.length / 2));
+  if (typeof save === 'function') save();
+}
+
+function pickFreshUrl(name, candidates, config, save) {
+  const unique = [...new Set(candidates.filter(isImageUrl))];
+  if (!unique.length) return null;
+  const fresh = unique.filter(u => !hasSeenImage(name, u, config));
+  if (fresh.length) {
+    const chosen = pick(fresh);
+    markImageSeen(name, chosen, config, save);
+    return chosen;
+  }
+  return null;
+}
+
+async function fetchUniqueImage(name, config, save) {
+  const collected = [];
+
+  if (name === 'cat') {
+    const wantGif = Math.random() < 0.4;
+    const gifParam = wantGif ? '&mime_types=gif' : '';
     try {
-      return (await getJson(`https://api.thecatapi.com/v1/images/search?limit=1${gif}`))[0].url;
-    } catch {
-      return `https://cataas.com/cat?random=${Date.now()}`;
+      const batch = await getJson(`https://api.thecatapi.com/v1/images/search?limit=10${gifParam}`);
+      const urls = (Array.isArray(batch) ? batch : []).map(item => item?.url).filter(isImageUrl);
+      collected.push(...urls);
+      const chosen = pickFreshUrl(name, urls, config, save);
+      if (chosen) return chosen;
+    } catch {}
+    // Backup source: CATAAS JSON metadata returns unique cat IDs
+    for (let i = 0; i < 4; i++) {
+      try {
+        const data = await getJson(`https://cataas.com/cat${wantGif ? '/gif' : ''}?json=true`);
+        const url = data?.url
+          ? (data.url.startsWith('http') ? data.url : `https://cataas.com${data.url}`)
+          : (data?._id || data?.id ? `https://cataas.com/cat/${data._id || data.id}` : null);
+        if (isImageUrl(url)) {
+          collected.push(url);
+          if (!hasSeenImage(name, url, config)) {
+            markImageSeen(name, url, config, save);
+            return url;
+          }
+        }
+      } catch {}
     }
-  },
-  catboy: async () => {
-    const data = await getJson('https://api.nekosia.cat/api/v1/images/catboy');
-    if (data.rating && data.rating !== 'safe') throw new Error('Skipped an image not rated safe');
-    return data.image.original.url;
-  },
-  dog: async () => (await getJson('https://dog.ceo/api/breeds/image/random')).message,
-  shiba: async () => (await getJson('https://dog.ceo/api/breed/shiba/images/random')).message,
-  fox: async () => (await getJson('https://randomfox.ca/floof/')).image,
-  duck: async () => (await getJson('https://random-d.uk/api/v2/random')).url,
-};
+  } else if (name === 'dog') {
+    try {
+      const batch = await getJson('https://dog.ceo/api/breeds/image/random/10');
+      const urls = Array.isArray(batch?.message) ? batch.message.filter(isImageUrl) : [];
+      collected.push(...urls);
+      const chosen = pickFreshUrl(name, urls, config, save);
+      if (chosen) return chosen;
+    } catch {}
+    for (let i = 0; i < 5; i++) {
+      try {
+        const data = await getJson('https://random.dog/woof.json');
+        if (isStaticOrGifImage(data?.url)) {
+          collected.push(data.url);
+          if (!hasSeenImage(name, data.url, config)) {
+            markImageSeen(name, data.url, config, save);
+            return data.url;
+          }
+        }
+      } catch {}
+    }
+  } else if (name === 'shiba') {
+    try {
+      const batch = await getJson('https://dog.ceo/api/breed/shiba/images/random/10');
+      const urls = Array.isArray(batch?.message) ? batch.message.filter(isImageUrl) : [];
+      collected.push(...urls);
+      const chosen = pickFreshUrl(name, urls, config, save);
+      if (chosen) return chosen;
+    } catch {}
+    try {
+      const backup = await getJson('https://shibe.online/api/shibes?count=10');
+      const urls = Array.isArray(backup) ? backup.filter(isImageUrl) : [];
+      collected.push(...urls);
+      const chosen = pickFreshUrl(name, urls, config, save);
+      if (chosen) return chosen;
+    } catch {}
+  } else if (name === 'fox') {
+    for (let i = 0; i < 8; i++) {
+      try {
+        const data = await getJson('https://randomfox.ca/floof/');
+        if (isImageUrl(data?.image)) {
+          collected.push(data.image);
+          if (!hasSeenImage(name, data.image, config)) {
+            markImageSeen(name, data.image, config, save);
+            return data.image;
+          }
+        }
+      } catch {}
+    }
+  } else if (name === 'duck') {
+    for (let i = 0; i < 8; i++) {
+      try {
+        const data = await getJson('https://random-d.uk/api/v2/random');
+        if (isImageUrl(data?.url)) {
+          collected.push(data.url);
+          if (!hasSeenImage(name, data.url, config)) {
+            markImageSeen(name, data.url, config, save);
+            return data.url;
+          }
+        }
+      } catch {}
+    }
+  } else if (name === 'catboy') {
+    for (let i = 0; i < 6; i++) {
+      try {
+        const data = await getJson('https://api.nekosia.cat/api/v1/images/catboy');
+        if (data?.rating && data.rating !== 'safe') continue;
+        const url = data?.image?.original?.url;
+        if (isImageUrl(url)) {
+          collected.push(url);
+          if (!hasSeenImage(name, url, config)) {
+            markImageSeen(name, url, config, save);
+            return url;
+          }
+        }
+      } catch {}
+    }
+  }
+
+  // If the entire recent pool was seen, recycle the oldest half so the command stays responsive
+  const fallbackPool = [...new Set(collected.filter(isImageUrl))];
+  if (fallbackPool.length) {
+    recycleOldestSeen(name, config, save);
+    const chosen = pick(fallbackPool);
+    markImageSeen(name, chosen, config, save);
+    return chosen;
+  }
+  throw new Error('No image returned');
+}
+
+const IMAGE_COMMANDS = new Set(['cat', 'catboy', 'dog', 'shiba', 'fox', 'duck']);
 
 // Shared command runner returning a structured payload usable by BOTH web UI and Discord
 async function executeLocal(name, args = {}, context = {}) {
   const actor = context.actor || 'You';
   const target = String(args.target || '').trim().slice(0, 60) || actor;
+  const { config, save } = context;
 
   if (name === 'help') {
     const lines = COMMAND_SPECS.map(c => `/${c.name} — ${c.description}`);
@@ -723,30 +880,50 @@ async function executeLocal(name, args = {}, context = {}) {
 
   if (name === 'meme') {
     const allowed = ['wholesomememes', 'memes', 'ProgrammerHumor', 'me_irl'];
-    const sub = allowed.includes(args.feed) ? args.feed : pick(['wholesomememes', 'memes', 'ProgrammerHumor']);
-    try {
-      for (let n = 0; n < 4; n++) {
-        const m = await getJson(`https://meme-api.com/gimme/${sub}`);
-        if (!m.nsfw && !m.spoiler && m.url) {
+    const first = allowed.includes(args.feed) ? args.feed : pick(allowed);
+    const order = [first, ...allowed.filter(s => s !== first).sort(() => Math.random() - 0.5)];
+    const fallbackMemes = [];
+
+    for (const sub of order) {
+      try {
+        const data = await getJson(`https://meme-api.com/gimme/${sub}/10`);
+        const list = Array.isArray(data?.memes) ? data.memes : (data?.url ? [data] : []);
+        const safeList = list.filter(m => !m.nsfw && !m.spoiler && isImageUrl(m.url));
+        fallbackMemes.push(...safeList.map(m => ({ ...m, _sub: m.subreddit || sub })));
+        const fresh = safeList.filter(m => !hasSeenImage('meme', m.url, config));
+        if (fresh.length) {
+          const m = pick(fresh);
+          markImageSeen('meme', m.url, config, save);
           return {
             ok: true,
             name,
-            title: m.title.slice(0, 256),
-            embed: { title: m.title.slice(0, 256), url: m.postLink, image: m.url, color: pickColor(), footer: `r/${m.subreddit || sub}` },
-            text: `${m.title}\n${m.postLink || ''}`.trim(),
+            title: String(m.title || 'Meme').slice(0, 256),
+            embed: { title: String(m.title || 'Meme').slice(0, 256), url: m.postLink, image: m.url, color: pickColor(), footer: `r/${m.subreddit || sub}` },
+            text: `${m.title || 'Meme'}\n${m.postLink || ''}`.trim(),
           };
         }
-      }
-      return { ok: false, error: 'No safe meme found right now. Try again.' };
-    } catch {
-      return { ok: false, error: 'Meme service is unreachable right now. Try again soon.' };
+      } catch {}
     }
+
+    if (fallbackMemes.length) {
+      recycleOldestSeen('meme', config, save);
+      const m = pick(fallbackMemes);
+      markImageSeen('meme', m.url, config, save);
+      return {
+        ok: true,
+        name,
+        title: String(m.title || 'Meme').slice(0, 256),
+        embed: { title: String(m.title || 'Meme').slice(0, 256), url: m.postLink, image: m.url, color: pickColor(), footer: `r/${m._sub}` },
+        text: `${m.title || 'Meme'}\n${m.postLink || ''}`.trim(),
+      };
+    }
+    return { ok: false, error: 'Meme service is unreachable right now. Try again soon.' };
   }
 
-  if (pictures[name]) {
+  if (IMAGE_COMMANDS.has(name)) {
     const titles = { cat: 'Meow!', catboy: 'Catboy', dog: 'Woof!', shiba: 'Shiba!', fox: 'Fox!', duck: 'Quack!' };
     try {
-      const url = await pictures[name]();
+      const url = await fetchUniqueImage(name, config, save);
       return {
         ok: true,
         name,
@@ -1138,7 +1315,7 @@ async function handle(i, { config, save, snipes, trackCommand }) {
 
   const ephemeral = Boolean(spec?.ephemeral);
   await i.deferReply(ephemeral ? { flags: MessageFlags.Ephemeral } : {});
-  const result = await executeLocal(name, args, { actor: i.user.displayName });
+  const result = await executeLocal(name, args, { actor: i.user.displayName, config, save });
 
   if (!result.ok) return i.editReply(result.error || 'Could not run that command.');
 
