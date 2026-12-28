@@ -21,6 +21,7 @@ const text = (name, description, required = true) => o =>
 const commands = [
   cmd('help', 'List what the bot can do'),
   cmd('cat', 'Random cat picture or GIF'),
+  cmd('catboy', 'Random anime catboy picture'),
   cmd('dog', 'Random dog picture'),
   cmd('fox', 'Random fox picture'),
   cmd('meme', 'Random meme'),
@@ -43,6 +44,31 @@ const commands = [
   cmd('ping', 'Check the bot speed'),
 ];
 
+// Shown while each command is "working"
+const LOADING = {
+  help: '📖 Flipping through my manual...',
+  cat: '🐱 Looking for a cat picture...',
+  catboy: '😺 Looking for a catboy picture...',
+  dog: '🐶 Fetching a dog picture...',
+  fox: '🦊 Sneaking up on a fox...',
+  meme: '😂 Digging for a fresh meme...',
+  joke: '🤓 Thinking of a good one...',
+  '8ball': '🎱 Shaking the magic 8 ball...',
+  coinflip: '🪙 Flipping the coin...',
+  dice: '🎲 Rolling the die...',
+  rps: '✊ Rock... paper... scissors...',
+  choose: '🤔 Hmm, let me decide...',
+  poll: '📊 Setting up your poll...',
+  avatar: '🖼️ Grabbing that avatar...',
+  userinfo: '🔍 Looking up that user...',
+  serverinfo: '🏠 Checking out the server...',
+  afk: '💤 Tucking you in...',
+  remindme: '⏰ Winding up the alarm clock...',
+  ping: '🏓 Ping...',
+};
+const sleep = ms => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
+const DELAY = 1500;
+
 const names = new Set(commands.map(c => c.name));
 const cooldown = new Map();
 const split = value => value.split(',').map(t => t.trim()).filter(Boolean);
@@ -56,6 +82,11 @@ const pictures = {
       return `https://cataas.com/cat?random=${Date.now()}`; // backup source
     }
   },
+  catboy: async () => {
+    const data = await getJson('https://api.nekosia.cat/api/v1/images/catboy');
+    if (data.rating && data.rating !== 'safe') throw new Error('Skipped an image not rated safe');
+    return data.image.original.url;
+  },
   dog: async () => (await getJson('https://dog.ceo/api/breeds/image/random')).message,
   fox: async () => (await getJson('https://randomfox.ca/floof/')).image,
 };
@@ -64,31 +95,41 @@ async function handle(i, { config, save }) {
   const name = i.commandName;
   const nope = content => i.reply({ content, flags: MessageFlags.Ephemeral });
   const quiet = { parse: [] };
-  const say = content => i.reply({ content, allowedMentions: quiet });
-  const show = embed => i.reply({ embeds: [embed] });
+  const finish = async payload => {
+    await i.reply(LOADING[name]);
+    await sleep(DELAY);
+    return i.editReply(payload);
+  };
+  const say = content => finish({ content, allowedMentions: quiet });
+  const show = embed => finish({ content: '', embeds: [embed] });
 
   if (Date.now() - (cooldown.get(i.user.id) || 0) < 3000) return nope('Slow down a little.');
   cooldown.set(i.user.id, Date.now());
 
   if (pictures[name] || name === 'meme' || name === 'joke') {
-    await i.deferReply();
+    await i.reply(LOADING[name]);
+    const started = Date.now();
+    const done = async payload => {
+      await sleep(DELAY - (Date.now() - started));
+      return i.editReply(payload);
+    };
     try {
-      if (name === 'joke') return await i.editReply((await getJson('https://icanhazdadjoke.com/')).joke);
+      if (name === 'joke') return await done((await getJson('https://icanhazdadjoke.com/')).joke);
       if (name === 'meme') {
         // Try a few times to get a safe one
         for (let n = 0; n < 4; n++) {
           const m = await getJson('https://meme-api.com/gimme/wholesomememes');
           if (!m.nsfw && !m.spoiler) {
-            return await i.editReply({ embeds: [card(m.title.slice(0, 256)).setURL(m.postLink).setImage(m.url)] });
+            return await done({ content: '', embeds: [card(m.title.slice(0, 256)).setURL(m.postLink).setImage(m.url)] });
           }
         }
-        return await i.editReply('No safe meme found, try again.');
+        return await done('No safe meme found, try again.');
       }
-      const title = { cat: '🐱 Meow!', dog: '🐶 Woof!', fox: '🦊 Fox!' }[name];
-      return await i.editReply({ embeds: [card(title).setImage(await pictures[name]())] });
+      const title = { cat: '🐱 Meow!', catboy: '😺 Catboy found!', dog: '🐶 Woof!', fox: '🦊 Fox!' }[name];
+      return await done({ content: '', embeds: [card(title).setImage(await pictures[name]())] });
     } catch (err) {
       console.error(err.message);
-      return i.editReply('That website is not answering, try again soon.');
+      return done('That website is not answering, try again soon.');
     }
   }
 
@@ -120,12 +161,16 @@ async function handle(i, { config, save }) {
   if (name === 'poll') {
     const options = split(i.options.getString('options'));
     if (options.length < 2 || options.length > 10) return nope('Give 2 to 10 choices.');
-    return i.reply({ poll: {
+    // A poll cannot be edited into a message, so send it and remove the loading text
+    await i.reply(LOADING.poll);
+    await sleep(DELAY);
+    await i.followUp({ poll: {
       question: { text: i.options.getString('question') },
       answers: options.map(o => ({ text: o.slice(0, 55) })),
       duration: 24,
       allowMultiselect: false,
     } });
+    return i.deleteReply();
   }
   const user = i.options.getUser?.('user') || i.user;
   if (name === 'avatar') return show(card(user.displayName).setImage(user.displayAvatarURL({ size: 512 })));
