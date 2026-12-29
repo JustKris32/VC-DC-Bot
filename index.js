@@ -15,8 +15,10 @@ const chess = require('./chess');
 const boardgames = require('./boardgames');
 const aiMemory = require('./aiMemory');
 
-// On Railway, an attached volume keeps the saved config across redeploys
-const FILE = path.join(process.env.RAILWAY_VOLUME_MOUNT_PATH || __dirname, 'config.json');
+// Store config.json in DATA_DIR (or legacy RAILWAY_VOLUME_MOUNT_PATH), defaulting to the app directory
+const DATA_DIR = process.env.DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || __dirname;
+try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch {}
+const FILE = path.join(DATA_DIR, 'config.json');
 let config = {};
 try { config = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch {}
 const save = () => {
@@ -27,7 +29,30 @@ const save = () => {
   }
 };
 
-const TIMEZONE = process.env.TIMEZONE || 'Asia/Manila';
+function resolveTimeZone(raw) {
+  const input = String(raw || '').trim();
+  const isValid = tz => {
+    try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; }
+  };
+  if (!input) return 'Asia/Manila';
+  if (isValid(input)) return input;
+  const upper = input.toUpperCase();
+  const aliases = { PHT: 'Asia/Manila', PST: 'America/Los_Angeles', EST: 'America/New_York', CST: 'America/Chicago', MST: 'America/Denver', GMT: 'UTC', UTC: 'UTC', JST: 'Asia/Tokyo', KST: 'Asia/Seoul', SGT: 'Asia/Singapore' };
+  if (aliases[upper] && isValid(aliases[upper])) return aliases[upper];
+  // Convert GMT+8 / UTC-5 style offsets to valid IANA Etc/GMT zones (note inverted POSIX sign)
+  const m = input.match(/^(?:GMT|UTC)\s*([+-])\s*(\d{1,2})(?::?00)?$/i);
+  if (m) {
+    const hrs = Number(m[2]);
+    if (hrs === 0) return 'UTC';
+    if (hrs >= 1 && hrs <= 14) {
+      const inverted = m[1] === '+' ? `Etc/GMT-${hrs}` : `Etc/GMT+${hrs}`;
+      if (isValid(inverted)) return inverted;
+    }
+  }
+  console.warn(`Invalid TIMEZONE "${input}" — falling back to Asia/Manila.`);
+  return 'Asia/Manila';
+}
+const TIMEZONE = resolveTimeZone(process.env.TIMEZONE);
 const DEFAULT_REMINDER = 'Friendly reminder to hydrate, stretch, and check in!';
 const DEFAULT_FAVORITES = ['joke', 'meme', 'roast', 'trivia', 'wouldyourather', 'slots'];
 
@@ -96,7 +121,8 @@ function trackCommand(name) {
 
 const logs = [];
 function log(text, level = 'info') {
-  const time = new Date().toLocaleString('en-US', { timeZone: TIMEZONE });
+  let time;
+  try { time = new Date().toLocaleString('en-US', { timeZone: TIMEZONE }); } catch { time = new Date().toISOString(); }
   console.log(text);
   logs.push({ at: Date.now(), time, level, text: String(text) });
   if (logs.length > 200) logs.shift();
@@ -209,40 +235,113 @@ const busy = new Set();
 const since = new Map();
 const dropped = new Map();
 const drops = new Map();
+const reconnectTimers = new Map(); // guildId -> Timeout
+const reconnectAttempts = new Map(); // guildId -> consecutive failed attempts
 const snipes = new Map(); // channelId -> last deleted message (in-memory only)
 const lastStickers = new Map(); // channelId -> last sticker sent (in-memory only)
 const customCooldown = new Map(); // guildId:trigger -> last run timestamp
 const history = new Map(); // guildId -> recent sent messages
 
 const slot = s => Math.floor(Date.now() / (3_600_000 * (s.every || 1)));
+const RECONNECT_DELAYS = [2_000, 4_000, 8_000, 15_000, 30_000];
+
+function clearReconnect(guildId) {
+  const timer = reconnectTimers.get(guildId);
+  if (timer) {
+    clearTimeout(timer);
+    reconnectTimers.delete(guildId);
+  }
+}
+
+function scheduleReconnect(guild, reason = 'disconnected', immediate = false) {
+  const s = settings(guild.id);
+  if (!s.active || !s.channel) return;
+  if (reconnectTimers.has(guild.id)) {
+    if (!immediate) return;
+    clearReconnect(guild.id);
+  }
+  const attempt = reconnectAttempts.get(guild.id) || 0;
+  const delay = immediate
+    ? 1_500
+    : RECONNECT_DELAYS[Math.min(attempt, RECONNECT_DELAYS.length - 1)];
+  reconnectAttempts.set(guild.id, immediate ? attempt : attempt + 1);
+  log(`Scheduled VC rejoin in ${guild.name} in ${Math.round(delay / 1000 * 10) / 10}s (${reason})`, 'voice');
+  const timer = setTimeout(() => {
+    reconnectTimers.delete(guild.id);
+    if (!settings(guild.id).active || !settings(guild.id).channel) return;
+    ensure(guild).catch(err => log(`Rejoin attempt failed in ${guild.name}: ${err.message}`, 'error'));
+  }, delay);
+  if (typeof timer.unref === 'function') timer.unref();
+  reconnectTimers.set(guild.id, timer);
+}
+
+async function markVoiceDrop(guild, text) {
+  if (!since.delete(guild.id)) return false;
+  dropped.set(guild.id, Date.now());
+  drops.set(guild.id, (drops.get(guild.id) || 0) + 1);
+  log(text, 'voice');
+  await post(guild, settings(guild.id).alerts, 'I was kicked, disconnected, or moved. Rejoining now.');
+  return true;
+}
 
 async function ensure(guild) {
-  const { channel: channelId, active, alerts } = settings(guild.id);
+  const { channel: channelId, active } = settings(guild.id);
   if (!active || !channelId || busy.has(guild.id)) return;
 
   let connection = getVoiceConnection(guild.id);
   if (connection?.state.status === VoiceConnectionStatus.Ready &&
-      guild.members.me?.voice.channelId === channelId) return;
+      guild.members.me?.voice.channelId === channelId) {
+    clearReconnect(guild.id);
+    reconnectAttempts.delete(guild.id);
+    return;
+  }
 
-  busy.add(guild.id);
-  try {
-    if (since.delete(guild.id)) {
-      dropped.set(guild.id, Date.now());
-      drops.set(guild.id, (drops.get(guild.id) || 0) + 1);
-      log(`Disconnected or moved in ${guild.name}`, 'voice');
-      await post(guild, alerts, 'I was disconnected or moved. Rejoining now.');
+  const targetChannel = guild.channels.cache.get(channelId);
+  if (targetChannel && targetChannel.type === ChannelType.GuildVoice) {
+    const perms = targetChannel.permissionsFor(guild.members.me);
+    if (perms && !perms.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect])) {
+      log(`Missing View Channel / Connect permission for ${targetChannel.name} in ${guild.name}`, 'error');
+      scheduleReconnect(guild, 'missing permissions');
+      return;
     }
+  }
+
+  clearReconnect(guild.id);
+  busy.add(guild.id);
+  let shouldRetry = false;
+  try {
+    await markVoiceDrop(guild, `Disconnected or moved in ${guild.name}`);
     connection?.destroy();
-    connection = joinVoiceChannel({
+    const conn = joinVoiceChannel({
       channelId,
       guildId: guild.id,
       adapterCreator: guild.voiceAdapterCreator,
       selfMute: true,
       selfDeaf: true,
     });
-    connection.on('error', err => log(`Voice error: ${err.message}`, 'error'));
-    await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
+    connection = conn;
+    conn.on('error', err => log(`Voice error in ${guild.name}: ${err.message}`, 'error'));
+    conn.on(VoiceConnectionStatus.Disconnected, async () => {
+      if (!settings(guild.id).active || conn !== getVoiceConnection(guild.id)) return;
+      try {
+        // Give Discord 5s to handle benign voice server switches before forcing a full rejoin
+        await Promise.race([
+          entersState(conn, VoiceConnectionStatus.Signalling, 5_000),
+          entersState(conn, VoiceConnectionStatus.Connecting, 5_000),
+        ]);
+      } catch {
+        if (!settings(guild.id).active) return;
+        await markVoiceDrop(guild, `Voice connection dropped in ${guild.name}`);
+        if (conn.state.status !== VoiceConnectionStatus.Destroyed) {
+          conn.destroy();
+        }
+        scheduleReconnect(guild, 'connection lost', true);
+      }
+    });
+    await entersState(conn, VoiceConnectionStatus.Ready, 20_000);
     since.set(guild.id, Date.now());
+    reconnectAttempts.delete(guild.id);
+    clearReconnect(guild.id);
     log(`Connected in ${guild.name}`, 'voice');
     if (dropped.has(guild.id)) {
       const away = duration(Date.now() - dropped.get(guild.id));
@@ -254,6 +353,7 @@ async function ensure(guild) {
     if (connection && connection.state.status !== VoiceConnectionStatus.Destroyed) {
       connection.destroy();
     }
+    shouldRetry = true;
   } finally {
     busy.delete(guild.id);
     const now = settings(guild.id);
@@ -261,11 +361,15 @@ async function ensure(guild) {
     else if (now.channel !== channelId) {
       since.delete(guild.id);
       await ensure(guild);
+    } else if (shouldRetry) {
+      scheduleReconnect(guild, 'join failed');
     }
   }
 }
 
 function disconnect(guildId) {
+  clearReconnect(guildId);
+  reconnectAttempts.delete(guildId);
   since.delete(guildId);
   dropped.delete(guildId);
   getVoiceConnection(guildId)?.destroy();
@@ -295,6 +399,8 @@ async function rejoin(guild) {
   if (!s.channel) return 'Pick a voice channel first.';
   s.active = true;
   save();
+  clearReconnect(guild.id);
+  reconnectAttempts.delete(guild.id);
   since.delete(guild.id);
   getVoiceConnection(guild.id)?.destroy();
   await ensure(guild);
@@ -386,7 +492,9 @@ async function tick(guild) {
     }
   }
 
-  await ensure(guild);
+  if (!reconnectTimers.has(guild.id)) {
+    await ensure(guild);
+  }
 }
 
 client.once(Events.ClientReady, async () => {
@@ -402,6 +510,25 @@ client.once(Events.ClientReady, async () => {
 client.on(Events.GuildCreate, g => {
   log(`Joined server: ${g.name}`, 'info');
   g.commands.set(commands).catch(err => log(`Command sync failed in ${g.name}: ${err.message}`, 'error'));
+});
+
+client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
+  if (!client.user || newState.id !== client.user.id) return;
+  const guild = newState.guild || oldState.guild;
+  if (!guild) return;
+  const s = settings(guild.id);
+  if (!s.active || !s.channel || busy.has(guild.id)) return;
+
+  // Bot was kicked/disconnected or moved to a different voice channel — rejoin immediately
+  if (!newState.channelId) {
+    if (oldState.channelId) {
+      await markVoiceDrop(guild, `Kicked or disconnected from VC in ${guild.name} — rejoining`);
+      scheduleReconnect(guild, 'kicked/disconnected', true);
+    }
+  } else if (newState.channelId !== s.channel) {
+    await markVoiceDrop(guild, `Moved to another VC in ${guild.name} — returning`);
+    scheduleReconnect(guild, 'moved', true);
+  }
 });
 
 client.on(Events.MessageDelete, message => {
@@ -1091,6 +1218,13 @@ function lockedOut(ip) {
 }
 
 async function handle(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const p = url.pathname;
+
+  if (req.method === 'GET' && p === '/api/health') {
+    return send(res, 200, { ok: true, botOnline: Boolean(client.isReady()), uptime: Math.floor(process.uptime()) });
+  }
+
   const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',').pop().trim();
   if (lockedOut(ip)) return send(res, 429, { error: 'Too many wrong passwords. Wait a minute.' });
   if (!authorized(req)) {
@@ -1102,9 +1236,6 @@ async function handle(req, res) {
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="AFK bot"' });
     return res.end('Password required');
   }
-
-  const url = new URL(req.url, 'http://localhost');
-  const p = url.pathname;
 
   if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
     return send(res, 200, fs.readFileSync(path.join(__dirname, 'index.html')), 'text/html; charset=utf-8');
@@ -1752,13 +1883,25 @@ async function handle(req, res) {
   send(res, 200, status());
 }
 
-const PORT = Number(process.env.PORT) || 3000;
-http.createServer((req, res) => handle(req, res).catch(err => {
+const DEFAULT_PORT = Number(process.env.DEFAULT_APP_PORT) || 3000;
+const ENV_PORT = Number(process.env.PORT);
+const NGINX_PORT = Number(process.env.NGINX_PORT);
+const PORT = ENV_PORT && ENV_PORT !== NGINX_PORT ? ENV_PORT : DEFAULT_PORT;
+const server = http.createServer((req, res) => handle(req, res).catch(err => {
   console.error(err);
   if (!res.headersSent) send(res, 500, { error: 'Something went wrong.' });
 })).listen(PORT, '0.0.0.0', () => {
   console.log(`Dashboard running on http://0.0.0.0:${PORT}${PASSWORD ? '' : ' (DASHBOARD_PASSWORD not set; auth disabled)'}`);
 });
+
+function shutdown(signal) {
+  log(`Received ${signal}; shutting down cleanly...`, 'info');
+  server.close(() => process.exit(0));
+  try { client.destroy(); } catch {}
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 process.on('unhandledRejection', err => log(`Unhandled error: ${err?.message || err}`, 'error'));
 if (process.env.DISCORD_TOKEN) {
