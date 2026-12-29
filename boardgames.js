@@ -159,9 +159,50 @@ function baseGame(type, { p1Id, p1Name, p2Id, p2Name, aiLevel = 'medium', guildI
     winLine: [],
     guildId,
     channelId,
+    history: [],
+    moveCount: 0,
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };
+}
+
+function pushSnapshot(g) {
+  g.history ||= [];
+  g.history.push({
+    board: [...g.board],
+    turn: g.turn,
+    status: g.status,
+    winner: g.winner,
+    resultText: g.resultText,
+    commentary: g.commentary,
+    lastMove: g.lastMove ? (typeof g.lastMove === 'object' ? { ...g.lastMove } : g.lastMove) : null,
+    winLine: Array.isArray(g.winLine) ? g.winLine.map(x => Array.isArray(x) ? [...x] : x) : [],
+    flipped: Array.isArray(g.flipped) ? [...g.flipped] : [],
+    mustJumpFrom: typeof g.mustJumpFrom === 'number' ? g.mustJumpFrom : -1,
+    moveCount: g.moveCount || 0,
+  });
+  if (g.history.length > 60) g.history.shift();
+}
+
+function undoGame(g, steps = 1) {
+  if (!g?.history?.length) return false;
+  const count = Math.min(Math.max(1, Math.round(steps)), g.history.length);
+  let snap = null;
+  for (let k = 0; k < count; k++) snap = g.history.pop();
+  if (!snap) return false;
+  g.board = [...snap.board];
+  g.turn = snap.turn;
+  g.status = snap.status;
+  g.winner = snap.winner;
+  g.resultText = snap.resultText;
+  g.commentary = snap.commentary || 'Move undone.';
+  g.lastMove = snap.lastMove;
+  g.winLine = snap.winLine;
+  g.flipped = snap.flipped;
+  if (typeof snap.mustJumpFrom === 'number') g.mustJumpFrom = snap.mustJumpFrom;
+  g.moveCount = snap.moveCount || 0;
+  g.updatedAt = Date.now();
+  return true;
 }
 
 // ============================================================
@@ -328,8 +369,10 @@ function c4Move(g, col) {
   const c = Number(col);
   const r = c4DropRow(g.board, c);
   if (r < 0) return { error: `Column ${c + 1} is full!` };
+  pushSnapshot(g);
   g.board[r * C4_W + c] = g.turn;
   g.lastMove = { r, c };
+  g.moveCount = (g.moveCount || 0) + 1;
   g.updatedAt = Date.now();
   const who = g.turn === 1 ? g.p1Name : g.p2Name;
   const win = c4FindWin(g.board);
@@ -464,9 +507,11 @@ function ckMove(g, from, to) {
   const legal = ckLegal(g);
   const m = legal.find(x => x.from === Number(from) && x.to === Number(to));
   if (!m) return { error: 'Illegal checkers move (remember captures are mandatory!).' };
+  pushSnapshot(g);
   const who = g.turn === 1 ? g.p1Name : g.p2Name;
   const promoted = ckApplyMove(g.board, m);
   g.lastMove = { from: m.from, to: m.to };
+  g.moveCount = (g.moveCount || 0) + 1;
   g.updatedAt = Date.now();
 
   // Multi-jump continuation (stops if newly crowned king)
@@ -659,11 +704,13 @@ function otMove(g, sq) {
   const s = Number(sq);
   const flips = otFlips(g.board, s, g.turn);
   if (!flips.length) return { error: 'You must pick a square that flips at least one disc.' };
+  pushSnapshot(g);
   const who = g.turn === 1 ? g.p1Name : g.p2Name;
   g.board[s] = g.turn;
   for (const f of flips) g.board[f] = g.turn;
   g.lastMove = s;
   g.flipped = flips;
+  g.moveCount = (g.moveCount || 0) + 1;
   g.updatedAt = Date.now();
 
   const opp = g.turn === 1 ? 2 : 1;
@@ -822,8 +869,10 @@ function tttMove(g, idx) {
   if (g.status !== 'active') return { error: 'Game is already over.' };
   const i = Number(idx);
   if (!Number.isInteger(i) || i < 0 || i > 8 || g.board[i] !== 0) return { error: 'Pick an empty square.' };
+  pushSnapshot(g);
   g.board[i] = g.turn;
   g.lastMove = i;
+  g.moveCount = (g.moveCount || 0) + 1;
   g.updatedAt = Date.now();
   const who = g.turn === 1 ? g.p1Name : g.p2Name;
   const w = tttFindWin(g.board);
@@ -915,7 +964,12 @@ function applyAiTurnIfNeeded(g) {
 }
 
 function clientState(g) {
-  const out = { ...g };
+  const { history, ...rest } = g;
+  const out = {
+    ...rest,
+    canUndo: Boolean(history?.length),
+    moveCount: g.moveCount || 0,
+  };
   if (g.type === 'connect4') out.legalMoves = g.status === 'active' ? c4Legal(g) : [];
   if (g.type === 'checkers') out.legalMoves = g.status === 'active' ? ckLegal(g) : [];
   if (g.type === 'othello') {
@@ -945,7 +999,8 @@ function saveGames(config, save) {
   if (!config || typeof save !== 'function') return;
   config.boardGames = [...activeBoardGames.values()]
     .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, 30);
+    .slice(0, 30)
+    .map(({ history, ...rest }) => rest);
   save();
 }
 function loadGames(config) {
@@ -1203,6 +1258,7 @@ module.exports = {
   ckMove,
   otMove,
   tttMove,
+  undoGame,
   applyAiTurnIfNeeded,
   clientState,
   renderGamePng,

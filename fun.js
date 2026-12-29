@@ -948,6 +948,81 @@ const COMMAND_SPECS = [
       { name: 'label', type: 'string', description: 'Optional event label', required: false, maxLength: 60 },
     ],
   },
+  // Extra Utility & Party Commands
+  {
+    name: 'wheel', category: 'games', label: 'Spin Wheel', description: 'Spin a prize wheel from comma-separated choices',
+    options: [{ name: 'options', type: 'string', description: '2 to 20 options separated by commas', required: true, maxLength: 400 }],
+  },
+  {
+    name: 'teamgen', category: 'games', label: 'Team Generator', description: 'Split names into balanced random teams',
+    options: [
+      { name: 'names', type: 'string', description: 'Player names separated by commas', required: true, maxLength: 400 },
+      { name: 'teams', type: 'integer', description: 'Number of teams (2-6)', required: false, min: 2, max: 6 },
+    ],
+  },
+  {
+    name: 'bracket', category: 'games', label: 'Tournament Bracket', description: 'Generate random round-1 elimination matchups',
+    options: [{ name: 'players', type: 'string', description: '4 to 16 players separated by commas', required: true, maxLength: 400 }],
+  },
+  {
+    name: 'countdown', category: 'tools', label: 'Countdown', description: 'Days, hours, and minutes until a date',
+    options: [
+      { name: 'date', type: 'string', description: 'Target date (YYYY-MM-DD)', required: true, maxLength: 20 },
+      { name: 'event', type: 'string', description: 'Optional event name', required: false, maxLength: 60 },
+    ],
+  },
+  {
+    name: 'tip', category: 'tools', label: 'Tip Splitter', description: 'Calculate tip and split a bill per person',
+    options: [
+      { name: 'bill', type: 'string', description: 'Total bill amount (e.g. 84.50)', required: true, maxLength: 20 },
+      { name: 'percent', type: 'integer', description: 'Tip percentage (default 15)', required: false, min: 0, max: 100 },
+      { name: 'people', type: 'integer', description: 'People splitting (default 1)', required: false, min: 1, max: 50 },
+    ],
+  },
+  {
+    name: 'caesar', category: 'text', label: 'Caesar Cipher', description: 'Encode or decode text with a Caesar shift',
+    options: [
+      { name: 'text', type: 'string', description: 'Text to shift', required: true, maxLength: 200 },
+      { name: 'shift', type: 'integer', description: 'Shift amount (1-25, default 3)', required: false, min: 1, max: 25 },
+      { name: 'mode', type: 'choice', description: 'Encode or decode', required: false,
+        choices: [{ name: 'Encode', value: 'encode' }, { name: 'Decode', value: 'decode' }] },
+    ],
+  },
+  {
+    name: 'wordstats', category: 'text', label: 'Word Stats', description: 'Count words, characters, sentences & reading time',
+    options: [{ name: 'text', type: 'string', description: 'Text to analyze', required: true, maxLength: 1000 }],
+  },
+  {
+    name: 'hash', category: 'tools', label: 'Hash Generator', description: 'Generate SHA-256, SHA-1, or MD5 checksum',
+    options: [
+      { name: 'text', type: 'string', description: 'Text to hash', required: true, maxLength: 500 },
+      { name: 'algo', type: 'choice', description: 'Algorithm', required: false,
+        choices: [{ name: 'SHA-256', value: 'sha256' }, { name: 'SHA-1', value: 'sha1' }, { name: 'MD5', value: 'md5' }] },
+    ],
+  },
+  {
+    name: 'base64', category: 'text', label: 'Base64', description: 'Encode or decode Base64 text',
+    options: [
+      { name: 'mode', type: 'choice', description: 'Action', required: true,
+        choices: [{ name: 'Encode', value: 'encode' }, { name: 'Decode', value: 'decode' }] },
+      { name: 'text', type: 'string', description: 'Text or Base64 string', required: true, maxLength: 500 },
+    ],
+  },
+  {
+    name: 'emojiinfo', category: 'tools', label: 'Emoji Info', description: 'Inspect a custom Discord emoji and get its PNG/GIF URL',
+    options: [{ name: 'emoji', type: 'string', description: '<:name:id>, :name:, or numeric ID', required: true, maxLength: 80 }],
+  },
+  {
+    name: 'channelinfo', category: 'info', label: 'Channel Info', description: 'Show current Discord channel metadata',
+    discordOnly: true, options: [],
+  },
+  {
+    name: 'bmi', category: 'tools', label: 'BMI Calculator', description: 'Calculate Body Mass Index (kg and cm)',
+    options: [
+      { name: 'weight_kg', type: 'string', description: 'Weight in kg (e.g. 70)', required: true, maxLength: 12 },
+      { name: 'height_cm', type: 'string', description: 'Height in cm (e.g. 175)', required: true, maxLength: 12 },
+    ],
+  },
 ];
 
 // Context menu command (right-click / long-press any Discord message with a sticker)
@@ -1286,7 +1361,7 @@ const IMAGE_COMMANDS = new Set(['cat', 'catboy', 'dog', 'shiba', 'fox', 'duck'])
 async function executeLocal(name, args = {}, context = {}) {
   const actor = context.actor || 'You';
   const target = String(args.target || '').trim().slice(0, 60) || actor;
-  const { config, save } = context;
+  const { config, save, client, guild } = context;
 
   if (name === 'help') {
     const lines = COMMAND_SPECS.map(c => `/${c.name} — ${c.description}`);
@@ -1903,6 +1978,262 @@ async function executeLocal(name, args = {}, context = {}) {
     };
   }
 
+  if (name === 'wheel') {
+    const items = splitList(args.options).slice(0, 20);
+    if (items.length < 2) return { ok: false, error: 'Enter at least 2 comma-separated choices.' };
+    const winner = pick(items);
+    const others = items.filter(x => x !== winner);
+    const near = others.length ? pick(others) : null;
+    const desc = [
+      `Spinning ${items.length} slices...`,
+      near ? `Tick... tick... barely passed **${near}**!` : '',
+      `\nWinner: **${winner}**`,
+    ].filter(Boolean).join('\n');
+    return { ok: true, name, title: 'Spin Wheel', embed: { title: 'Wheel Winner', description: desc, color: 0xf59e0b }, text: `Wheel landed on: ${winner}` };
+  }
+
+  if (name === 'teamgen') {
+    const list = splitList(args.names).slice(0, 36);
+    if (list.length < 2) return { ok: false, error: 'Enter at least 2 comma-separated names.' };
+    const teamCount = Math.min(Math.max(2, Number(args.teams) || 2), Math.min(6, list.length));
+    const shuffled = [...list];
+    for (let k = shuffled.length - 1; k > 0; k--) {
+      const j = Math.floor(Math.random() * (k + 1));
+      [shuffled[k], shuffled[j]] = [shuffled[j], shuffled[k]];
+    }
+    const groups = Array.from({ length: teamCount }, () => []);
+    shuffled.forEach((p, idx) => groups[idx % teamCount].push(p));
+    const fields = groups.map((g, idx) => ({ name: `Team ${idx + 1} (${g.length})`, value: g.join(', ') }));
+    return {
+      ok: true,
+      name,
+      title: `${teamCount} Random Teams`,
+      embed: { title: `Generated ${teamCount} Teams`, color: 0x22c55e, fields },
+      text: fields.map(f => `${f.name}: ${f.value}`).join('\n'),
+    };
+  }
+
+  if (name === 'bracket') {
+    const list = splitList(args.players).slice(0, 16);
+    if (list.length < 4) return { ok: false, error: 'Enter at least 4 comma-separated players.' };
+    const shuffled = [...list];
+    for (let k = shuffled.length - 1; k > 0; k--) {
+      const j = Math.floor(Math.random() * (k + 1));
+      [shuffled[k], shuffled[j]] = [shuffled[j], shuffled[k]];
+    }
+    const matches = [];
+    for (let k = 0; k < shuffled.length; k += 2) {
+      const a = shuffled[k];
+      const b = shuffled[k + 1];
+      matches.push(b ? `Match ${matches.length + 1}: **${a}** vs **${b}**` : `Match ${matches.length + 1}: **${a}** *(bye)*`);
+    }
+    return {
+      ok: true,
+      name,
+      title: 'Tournament Bracket',
+      embed: { title: `Round 1 Matchups (${list.length} players)`, description: matches.join('\n'), color: 0x5865f2 },
+      text: matches.join('\n').replace(/\*\*/g, ''),
+    };
+  }
+
+  if (name === 'countdown') {
+    const raw = String(args.date || '').trim();
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return { ok: false, error: 'Use YYYY-MM-DD format (e.g. 2027-01-01).' };
+    const target = new Date(`${m[1]}-${m[2]}-${m[3]}T00:00:00Z`);
+    if (Number.isNaN(target.getTime())) return { ok: false, error: 'That is not a valid calendar date.' };
+    const diffMs = target.getTime() - Date.now();
+    const abs = Math.abs(diffMs);
+    const days = Math.floor(abs / 86_400_000);
+    const hours = Math.floor((abs % 86_400_000) / 3_600_000);
+    const mins = Math.floor((abs % 3_600_000) / 60_000);
+    const label = String(args.event || raw).trim().slice(0, 60);
+    const unix = Math.floor(target.getTime() / 1000);
+    const summary = diffMs >= 0
+      ? `**${days}d ${hours}h ${mins}m** left until **${label}** (<t:${unix}:R>)`
+      : `**${label}** was **${days}d ${hours}h ${mins}m** ago (<t:${unix}:R>)`;
+    return {
+      ok: true,
+      name,
+      title: `Countdown · ${label}`,
+      embed: { title: `Countdown · ${label}`, description: summary, color: diffMs >= 0 ? 0x06b6d4 : 0xf59e0b },
+      text: summary.replace(/\*\*/g, ''),
+    };
+  }
+
+  if (name === 'tip') {
+    const bill = Number(String(args.bill || '').replace(/[^0-9.]/g, ''));
+    if (!Number.isFinite(bill) || bill <= 0 || bill > 1_000_000) return { ok: false, error: 'Enter a valid positive bill amount.' };
+    const pct = Math.min(100, Math.max(0, Number.isFinite(Number(args.percent)) && args.percent !== null && args.percent !== '' ? Number(args.percent) : 15));
+    const people = Math.min(50, Math.max(1, Math.round(Number(args.people) || 1)));
+    const tipAmt = bill * (pct / 100);
+    const total = bill + tipAmt;
+    const each = total / people;
+    const fmt = v => `$${v.toFixed(2)}`;
+    return {
+      ok: true,
+      name,
+      title: 'Tip & Bill Splitter',
+      embed: {
+        title: 'Tip & Bill Splitter',
+        color: 0x22c55e,
+        fields: [
+          { name: 'Bill', value: fmt(bill) },
+          { name: `Tip (${pct}%)`, value: fmt(tipAmt) },
+          { name: 'Total', value: fmt(total) },
+          { name: `Per Person (${people})`, value: fmt(each) },
+        ],
+      },
+      text: `Bill ${fmt(bill)} + ${pct}% tip (${fmt(tipAmt)}) = ${fmt(total)} | ${fmt(each)} each (${people})`,
+    };
+  }
+
+  if (name === 'caesar') {
+    const input = String(args.text || '').slice(0, 200);
+    if (!input) return { ok: false, error: 'Type some text first.' };
+    const rawShift = Math.min(25, Math.max(1, Math.round(Number(args.shift) || 3)));
+    const shift = args.mode === 'decode' ? (26 - rawShift) % 26 : rawShift;
+    const out = input.replace(/[a-zA-Z]/g, ch => {
+      const base = ch <= 'Z' ? 65 : 97;
+      return String.fromCharCode(((ch.charCodeAt(0) - base + shift) % 26) + base);
+    });
+    return {
+      ok: true,
+      name,
+      title: `Caesar Cipher (${args.mode === 'decode' ? 'Decode' : 'Encode'} ${rawShift})`,
+      embed: { title: `Caesar Cipher · shift ${rawShift}`, description: `\`${out}\``, color: 0x5865f2 },
+      text: out,
+    };
+  }
+
+  if (name === 'wordstats') {
+    const input = String(args.text || '').trim().slice(0, 1000);
+    if (!input) return { ok: false, error: 'Paste some text to analyze.' };
+    const words = input.split(/\s+/).filter(Boolean).length;
+    const chars = input.length;
+    const charsNoSpace = input.replace(/\s+/g, '').length;
+    const sentences = (input.match(/[.!?]+/g) || []).length || 1;
+    const readSec = Math.max(1, Math.round((words / 220) * 60));
+    const readStr = readSec >= 60 ? `${Math.floor(readSec / 60)}m ${readSec % 60}s` : `${readSec}s`;
+    return {
+      ok: true,
+      name,
+      title: 'Word Stats',
+      embed: {
+        title: 'Text Analysis',
+        color: 0x06b6d4,
+        fields: [
+          { name: 'Words', value: String(words) },
+          { name: 'Characters', value: `${chars} (${charsNoSpace} no spaces)` },
+          { name: 'Sentences', value: String(sentences) },
+          { name: 'Read time', value: `~${readStr}` },
+        ],
+      },
+      text: `${words} words · ${chars} chars (${charsNoSpace} no spaces) · ${sentences} sentences · ~${readStr} read`,
+    };
+  }
+
+  if (name === 'hash') {
+    const input = String(args.text || '').slice(0, 500);
+    if (!input) return { ok: false, error: 'Enter text to hash.' };
+    const algo = ['sha256', 'sha1', 'md5'].includes(args.algo) ? args.algo : 'sha256';
+    const digest = crypto.createHash(algo).update(input, 'utf8').digest('hex');
+    return {
+      ok: true,
+      name,
+      title: `${algo.toUpperCase()} Hash`,
+      embed: { title: `${algo.toUpperCase()} Checksum`, description: `\`${digest}\``, color: 0x5865f2 },
+      text: digest,
+    };
+  }
+
+  if (name === 'base64') {
+    const input = String(args.text || '').slice(0, 500);
+    if (!input) return { ok: false, error: 'Enter text first.' };
+    const mode = args.mode === 'decode' ? 'decode' : 'encode';
+    let out = '';
+    if (mode === 'encode') {
+      out = Buffer.from(input, 'utf8').toString('base64');
+    } else {
+      const cleaned = input.replace(/\s+/g, '');
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned) || cleaned.length % 4 === 1) {
+        return { ok: false, error: 'That does not look like valid Base64.' };
+      }
+      out = Buffer.from(cleaned, 'base64').toString('utf8');
+    }
+    return {
+      ok: true,
+      name,
+      title: `Base64 ${mode === 'decode' ? 'Decoded' : 'Encoded'}`,
+      embed: { title: `Base64 ${mode === 'decode' ? 'Decode' : 'Encode'}`, description: `\`${out.slice(0, 1500)}\``, color: 0x5865f2 },
+      text: out,
+    };
+  }
+
+  if (name === 'emojiinfo') {
+    const raw = String(args.emoji || '').trim();
+    if (!raw) return { ok: false, error: 'Enter a custom emoji (<:name:id>, :name:, or ID).' };
+    let id = '', ename = '', animated = false;
+    const full = raw.match(/^<(a?):([a-zA-Z0-9_~]{1,64}):(\d{15,22})>$/);
+    const pair = raw.match(/^([a-zA-Z0-9_~]{1,64}):(\d{15,22})$/);
+    if (full) { animated = full[1] === 'a'; ename = full[2]; id = full[3]; }
+    else if (pair) { ename = pair[1]; id = pair[2]; }
+    else if (/^\d{15,22}$/.test(raw)) { id = raw; }
+    else {
+      const needle = raw.replace(/^:|:$/g, '').toLowerCase();
+      const found = guild?.emojis?.cache?.find(e => e.name?.toLowerCase() === needle)
+        || client?.emojis?.cache?.find(e => e.name?.toLowerCase() === needle);
+      if (!found) return { ok: false, error: `Could not find custom emoji "${raw}". Paste <:name:id> or its ID.` };
+      id = found.id; ename = found.name; animated = Boolean(found.animated);
+    }
+    const cached = guild?.emojis?.cache?.get(id) || client?.emojis?.cache?.get(id);
+    if (cached) { ename = ename || cached.name; animated = animated || Boolean(cached.animated); }
+    const ext = animated ? 'gif' : 'png';
+    const url = `https://cdn.discordapp.com/emojis/${id}.${ext}?size=256&quality=lossless`;
+    return {
+      ok: true,
+      name,
+      title: `Emoji · ${ename || id}`,
+      embed: {
+        title: `Emoji · ${ename ? `:${ename}:` : id}`,
+        color: 0x5865f2,
+        thumbnail: url,
+        fields: [
+          { name: 'ID', value: `\`${id}\`` },
+          { name: 'Type', value: animated ? 'Animated GIF' : 'Static PNG' },
+          { name: 'Direct URL', value: url },
+        ],
+      },
+      text: `${ename ? `:${ename}:` : id} (${id}) — ${url}`,
+    };
+  }
+
+  if (name === 'bmi') {
+    const w = Number(String(args.weight_kg || '').replace(/[^0-9.]/g, ''));
+    const hCm = Number(String(args.height_cm || '').replace(/[^0-9.]/g, ''));
+    if (!Number.isFinite(w) || w < 15 || w > 400) return { ok: false, error: 'Enter weight in kg between 15 and 400.' };
+    if (!Number.isFinite(hCm) || hCm < 80 || hCm > 260) return { ok: false, error: 'Enter height in cm between 80 and 260.' };
+    const h = hCm / 100;
+    const bmi = w / (h * h);
+    const cat = bmi < 18.5 ? 'Underweight' : bmi < 25 ? 'Normal range' : bmi < 30 ? 'Overweight' : 'Obese range';
+    return {
+      ok: true,
+      name,
+      title: `BMI · ${bmi.toFixed(1)}`,
+      embed: {
+        title: `BMI Result · ${bmi.toFixed(1)}`,
+        color: bmi < 25 && bmi >= 18.5 ? 0x22c55e : 0xf59e0b,
+        fields: [
+          { name: 'Weight', value: `${w} kg` },
+          { name: 'Height', value: `${hCm} cm` },
+          { name: 'Category', value: cat },
+        ],
+        footer: 'Informational estimate only — not medical advice.',
+      },
+      text: `BMI ${bmi.toFixed(1)} (${cat})`,
+    };
+  }
+
   return { ok: false, error: `Command "/${name}" runs inside Discord only.` };
 }
 
@@ -1997,6 +2328,20 @@ async function handle(i, { config, save, snipes, lastStickers, trackCommand }) {
         { name: 'Created', value: `<t:${Math.floor(i.guild.createdTimestamp / 1000)}:D>` }
       );
     return i.reply({ embeds: [emb] });
+  }
+  if (name === 'channelinfo') {
+    const ch = i.channel;
+    const emb = new EmbedBuilder()
+      .setTitle(`#${ch.name || 'channel'}`)
+      .setColor(pickColor())
+      .addFields(
+        { name: 'ID', value: `\`${ch.id}\`` },
+        { name: 'Created', value: ch.createdTimestamp ? `<t:${Math.floor(ch.createdTimestamp / 1000)}:D>` : 'Unknown' },
+        { name: 'Slowmode', value: ch.rateLimitPerUser ? `${ch.rateLimitPerUser}s` : 'Off' },
+        { name: 'NSFW', value: ch.nsfw ? 'Yes' : 'No' },
+        ...(ch.topic ? [{ name: 'Topic', value: String(ch.topic).slice(0, 1024) }] : []),
+      );
+    return i.reply({ embeds: [emb], allowedMentions: { parse: [] } });
   }
   if (name === 'snipe') {
     const s = snipes?.get(i.channelId);

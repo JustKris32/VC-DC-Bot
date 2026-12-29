@@ -53,10 +53,32 @@ config.arcadeStats = config.arcadeStats && typeof config.arcadeStats === 'object
 boardgames.loadGames(config);
 const webBoardGames = new Map(); // id -> board game state (dashboard sandbox)
 
+const normalizeMatchMode = (val, allowed, fallback) => allowed.includes(val) ? val : fallback;
 const settings = id => (config.guilds[id] ||= {});
 for (const g of Object.values(config.guilds)) {
-  for (const rule of g.autoreacts || []) rule.id ||= crypto.randomUUID();
-  for (const cmd of g.customCommands || []) cmd.id ||= crypto.randomUUID();
+  for (const rule of g.autoreacts || []) {
+    rule.id ||= crypto.randomUUID();
+    if (!Array.isArray(rule.channelIds)) {
+      rule.channelIds = rule.channelId ? [String(rule.channelId)] : [];
+    } else {
+      rule.channelIds = [...new Set(rule.channelIds.map(String).filter(Boolean))].slice(0, 50);
+    }
+    rule.enabled = rule.enabled !== false;
+    rule.matchMode = normalizeMatchMode(rule.matchMode, ['contains', 'exact', 'startsWith'], 'contains');
+    rule.chance = Number.isInteger(rule.chance) && rule.chance >= 1 && rule.chance <= 100 ? rule.chance : 100;
+    rule.reactToOwner = Boolean(rule.reactToOwner);
+  }
+  for (const cmd of g.customCommands || []) {
+    cmd.id ||= crypto.randomUUID();
+    if (!Array.isArray(cmd.channelIds)) {
+      cmd.channelIds = cmd.channelId ? [String(cmd.channelId)] : [];
+    } else {
+      cmd.channelIds = [...new Set(cmd.channelIds.map(String).filter(Boolean))].slice(0, 50);
+    }
+    cmd.enabled = cmd.enabled !== false;
+    cmd.matchMode = normalizeMatchMode(cmd.matchMode, ['prefix', 'contains', 'exact'], cmd.exact === false ? 'contains' : 'prefix');
+    cmd.cooldown = Number.isInteger(cmd.cooldown) && cmd.cooldown >= 0 && cmd.cooldown <= 300 ? cmd.cooldown : 4;
+  }
 }
 for (const r of config.reminders) r.id ||= crypto.randomUUID();
 
@@ -168,8 +190,13 @@ const commands = [
     .addChannelOption(textChannel),
   command('autoreact', 'React to messages automatically')
     .addStringOption(o => o.setName('emoji').setDescription('Unicode, custom :name:, <:name:id>, or ID (leave empty to clear all)'))
-    .addStringOption(o => o.setName('word').setDescription('Only messages containing this').setMaxLength(50))
-    .addChannelOption(o => o.setName('channel').setDescription('Only in this channel').addChannelTypes(ChannelType.GuildText)),
+    .addStringOption(o => o.setName('word').setDescription('Only messages matching this').setMaxLength(50))
+    .addChannelOption(o => o.setName('channel').setDescription('Only in this channel (use dashboard for multiple)').addChannelTypes(ChannelType.GuildText))
+    .addStringOption(o => o.setName('match').setDescription('How to match the word').addChoices(
+      { name: 'Contains', value: 'contains' },
+      { name: 'Exact message', value: 'exact' },
+      { name: 'Starts with', value: 'startsWith' }
+    )),
   ...fun.commands,
   ...fun.contextCommands,
   chess.chessCommand,
@@ -442,19 +469,20 @@ client.on(Events.InteractionCreate, async i => {
     const emoji = i.options.getString('emoji');
     const word = i.options.getString('word') || '';
     const channelId = i.options.getChannel('channel')?.id || '';
+    const matchMode = i.options.getString('match') || 'contains';
     if (!emoji) {
       if (word || channelId) return i.editReply('Add an emoji for the rule.');
       s.autoreacts = [];
       save();
       return i.editReply('All auto react rules removed.');
     }
-    const err = addReact(i.guildId, emoji, word, channelId);
+    const err = addReact(i.guildId, emoji, word, channelId ? [channelId] : [], { matchMode });
     if (err) return i.editReply(err);
     const resolved = resolveReactEmoji(i.guild, emoji);
     const shown = resolved.emojiId
       ? `<${resolved.animated ? 'a' : ''}:${resolved.emojiName || 'emoji'}:${resolved.emojiId}>`
       : resolved.emoji;
-    return i.editReply(`Auto react added: ${shown}`);
+    return i.editReply(`Auto react added: ${shown}${channelId ? ` in <#${channelId}>` : ' in every channel'}`);
   }
   if (name === 'join') {
     const channel = i.options.getChannel('channel', true);
@@ -582,6 +610,37 @@ function resolveReactEmoji(guild, rawInput) {
   return { emoji: raw.slice(0, 60), emojiId: null, emojiName: null, animated: false };
 }
 
+function normalizeChannelIds(guild, input, legacySingle = '') {
+  const raw = Array.isArray(input)
+    ? input
+    : (legacySingle ? [legacySingle] : (typeof input === 'string' && input.trim() ? [input.trim()] : []));
+  const out = [];
+  const seen = new Set();
+  for (const val of raw) {
+    const id = String(val || '').trim();
+    if (!id || seen.has(id)) continue;
+    if (guild) {
+      const ch = guild.channels?.cache?.get(id);
+      if (!ch || ch.type !== ChannelType.GuildText) continue;
+    }
+    seen.add(id);
+    out.push(id);
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
+function summarizeChannels(channelIds, guild) {
+  if (!channelIds?.length) return { channels: [], channelSummary: 'Every channel' };
+  const names = channelIds.map(id => guild?.channels?.cache?.get(id)?.name).filter(Boolean);
+  if (!names.length) return { channels: [], channelSummary: `${channelIds.length} channel(s)` };
+  const shown = names.slice(0, 3).map(n => `#${n}`).join(', ');
+  return {
+    channels: names,
+    channelSummary: names.length > 3 ? `${shown} +${names.length - 3} more` : shown,
+  };
+}
+
 function decorateAutoReact(rule, guild) {
   const resolved = resolveReactEmoji(guild, rule.emoji);
   const emojiId = resolved.emojiId || rule.emojiId || null;
@@ -591,9 +650,21 @@ function decorateAutoReact(rule, guild) {
   const emojiUrl = emojiId
     ? (cached?.imageURL?.({ size: 64 }) || `https://cdn.discordapp.com/emojis/${emojiId}.${animated ? 'gif' : 'png'}?size=64&quality=lossless`)
     : '';
+  const channelIds = Array.isArray(rule.channelIds)
+    ? rule.channelIds
+    : (rule.channelId ? [rule.channelId] : []);
+  const { channels, channelSummary } = summarizeChannels(channelIds, guild);
   return {
     ...rule,
-    channel: guild?.channels?.cache?.get(rule.channelId)?.name || '',
+    channelIds,
+    channels,
+    channelSummary,
+    channel: channels[0] || '',
+    channelId: channelIds[0] || '',
+    enabled: rule.enabled !== false,
+    matchMode: normalizeMatchMode(rule.matchMode, ['contains', 'exact', 'startsWith'], 'contains'),
+    chance: Number.isInteger(rule.chance) && rule.chance >= 1 && rule.chance <= 100 ? rule.chance : 100,
+    reactToOwner: Boolean(rule.reactToOwner),
     emojiId,
     emojiName,
     animated,
@@ -602,20 +673,76 @@ function decorateAutoReact(rule, guild) {
   };
 }
 
-function addReact(guildId, emoji, word, channelId) {
+function decorateCustomCommand(cmd, guild) {
+  const channelIds = Array.isArray(cmd.channelIds)
+    ? cmd.channelIds
+    : (cmd.channelId ? [cmd.channelId] : []);
+  const { channels, channelSummary } = summarizeChannels(channelIds, guild);
+  return {
+    ...cmd,
+    channelIds,
+    channels,
+    channelSummary,
+    enabled: cmd.enabled !== false,
+    matchMode: normalizeMatchMode(cmd.matchMode, ['prefix', 'contains', 'exact'], cmd.exact === false ? 'contains' : 'prefix'),
+    cooldown: Number.isInteger(cmd.cooldown) && cmd.cooldown >= 0 && cmd.cooldown <= 300 ? cmd.cooldown : 4,
+  };
+}
+
+function formatCustomTemplate(tpl, { author, guild, channel }) {
+  const now = new Date();
+  const dateStr = now.toLocaleDateString('en-US', { timeZone: TIMEZONE });
+  const timeStr = now.toLocaleTimeString('en-US', { timeZone: TIMEZONE, hour: '2-digit', minute: '2-digit' });
+  return String(tpl || '')
+    .replaceAll('{user}', author.displayName)
+    .replaceAll('{server}', guild.name)
+    .replaceAll('{channel}', channel?.name ? `#${channel.name}` : 'channel')
+    .replaceAll('{members}', String(guild.memberCount || 0))
+    .replaceAll('{date}', dateStr)
+    .replaceAll('{time}', timeStr)
+    .replace(/\{random:(-?\d{1,6})-(-?\d{1,6})\}/g, (_, a, b) => {
+      const min = Math.min(Number(a), Number(b));
+      const max = Math.max(Number(a), Number(b));
+      return String(Math.floor(Math.random() * (max - min + 1)) + min);
+    })
+    .slice(0, 2000);
+}
+
+function addReact(guildId, emoji, word, channelIdsInput, opts = {}) {
   const s = settings(guildId);
   s.autoreacts ||= [];
-  if (s.autoreacts.length >= 20) return 'Maximum 20 auto react rules.';
+  const editId = opts.editId ? String(opts.editId) : '';
+  const existing = editId ? s.autoreacts.find(r => r.id === editId) : null;
+  if (!existing && s.autoreacts.length >= 30) return 'Maximum 30 auto react rules.';
   const guild = client.guilds.cache.get(guildId);
   const resolved = resolveReactEmoji(guild, emoji);
   if (resolved.error) return resolved.error;
-  s.autoreacts.push({
-    id: crypto.randomUUID(),
+  const channelIds = normalizeChannelIds(guild, channelIdsInput, opts.channelId);
+  const matchMode = normalizeMatchMode(opts.matchMode, ['contains', 'exact', 'startsWith'], 'contains');
+  const rawChance = Number(opts.chance);
+  const chance = Number.isFinite(rawChance) ? Math.min(100, Math.max(1, Math.round(rawChance))) : 100;
+  const next = {
+    id: existing ? existing.id : crypto.randomUUID(),
     emoji: resolved.emoji,
     ...(resolved.emojiId ? { emojiId: resolved.emojiId, emojiName: resolved.emojiName || '', animated: Boolean(resolved.animated) } : {}),
-    word: String(word || '').trim().toLowerCase().slice(0, 50),
-    channelId: channelId || '',
-  });
+    word: String(word || '').trim().toLowerCase().slice(0, 60),
+    channelIds,
+    channelId: channelIds.length === 1 ? channelIds[0] : '',
+    matchMode,
+    chance,
+    reactToOwner: Boolean(opts.reactToOwner),
+    enabled: opts.enabled !== false,
+  };
+  if (existing) {
+    Object.assign(existing, next);
+    if (!resolved.emojiId) {
+      delete existing.emojiId;
+      delete existing.emojiName;
+      delete existing.animated;
+    }
+  } else {
+    s.autoreacts.push(next);
+  }
   save();
   return null;
 }
@@ -661,25 +788,43 @@ client.on(Events.MessageCreate, async message => {
   const customList = settings(guild.id).customCommands || [];
   if (customList.length) {
     const matched = customList.find(c => {
+      if (c.enabled === false) return false;
+      const chIds = Array.isArray(c.channelIds) ? c.channelIds : (c.channelId ? [c.channelId] : []);
+      if (chIds.length && !chIds.includes(message.channelId)) return false;
       const trig = String(c.trigger || '').toLowerCase().trim();
       if (!trig) return false;
-      return c.exact === false ? content.includes(trig) : (content === trig || content.startsWith(trig + ' '));
+      const mode = c.matchMode || (c.exact === false ? 'contains' : 'prefix');
+      if (mode === 'contains') return content.includes(trig);
+      if (mode === 'exact') return content === trig;
+      return content === trig || content.startsWith(trig + ' ');
     });
     if (matched) {
       const ck = `${guild.id}:${matched.id}`;
-      if (Date.now() - (customCooldown.get(ck) || 0) > 4000) {
+      const cdMs = (Number.isInteger(matched.cooldown) ? matched.cooldown : 4) * 1000;
+      if (Date.now() - (customCooldown.get(ck) || 0) >= cdMs) {
         customCooldown.set(ck, Date.now());
-        await answer(matched.response.replaceAll('{user}', author.displayName).replaceAll('{server}', guild.name));
+        await answer(formatCustomTemplate(matched.response, { author, guild, channel: message.channel }));
         trackCommand(matched.trigger);
       }
     }
   }
 
-  // Auto-react rules (skip owner)
+  // Auto-react rules (supports multi-channel, match mode, chance %, optional owner react)
   const isOwner = author.id === (process.env.OWNER_ID || guild.ownerId);
-  for (const rule of (isOwner ? [] : settings(guild.id).autoreacts || [])) {
-    if (rule.channelId && rule.channelId !== message.channelId) continue;
-    if (rule.word && !content.includes(rule.word)) continue;
+  for (const rule of (settings(guild.id).autoreacts || [])) {
+    if (rule.enabled === false) continue;
+    if (isOwner && !rule.reactToOwner) continue;
+    const chIds = Array.isArray(rule.channelIds) ? rule.channelIds : (rule.channelId ? [rule.channelId] : []);
+    if (chIds.length && !chIds.includes(message.channelId)) continue;
+    if (rule.word) {
+      const w = String(rule.word).toLowerCase().trim();
+      const mode = rule.matchMode || 'contains';
+      if (mode === 'exact' && content !== w) continue;
+      if (mode === 'startsWith' && !content.startsWith(w)) continue;
+      if (mode === 'contains' && !content.includes(w)) continue;
+    }
+    const chance = Number.isInteger(rule.chance) && rule.chance >= 1 && rule.chance <= 100 ? rule.chance : 100;
+    if (chance < 100 && Math.random() * 100 > chance) continue;
     const resolved = resolveReactEmoji(guild, rule.emoji);
     const targetEmoji = resolved.emojiId
       ? (findCustomEmoji(guild, { id: resolved.emojiId }) || resolved.emojiId)
@@ -861,7 +1006,10 @@ const status = () => {
       messagesSent: config.stats.messagesSent || 0,
       lastCommandAt: config.stats.lastCommandAt || null,
       topCommands,
-      commandCount: fun.catalog.length + 13,
+      commandCount: fun.catalog.length + 13 + 1 + boardgames.boardCommands.length,
+      stickerCount: (config.savedStickers || []).length,
+      chessActive: [...chess.activeGames.values()].filter(g => g.status === 'active').length,
+      arcadeActive: [...boardgames.activeBoardGames.values()].filter(g => g.status === 'active').length,
     },
     savedStickers: config.savedStickers || [],
     logs,
@@ -913,7 +1061,7 @@ const status = () => {
           : [],
         stickers: (g.stickers?.cache.map(x => ({ id: x.id, name: x.name, url: x.url, image: x.format !== 3 })) || []),
         autoreacts: (s.autoreacts || []).map(r => decorateAutoReact(r, g)),
-        customCommands: s.customCommands || [],
+        customCommands: (s.customCommands || []).map(c => decorateCustomCommand(c, g)),
         presets: s.presets || [],
         queue: (s.queue || []).map(m => ({ ...m, channel: g.channels.cache.get(m.channelId)?.name || 'deleted' })),
         history: history.get(g.id) || [],
@@ -968,6 +1116,8 @@ async function handle(req, res) {
       status: config.status || '',
       favorites: config.favorites,
       savedStickers: config.savedStickers || [],
+      chessStats: config.chessStats || {},
+      arcadeStats: config.arcadeStats || {},
       guilds: config.guilds,
       reminders: config.reminders,
       exportedAt: new Date().toISOString(),
@@ -1278,6 +1428,11 @@ async function handle(req, res) {
       boardgames.applyAiTurnIfNeeded(g);
       return send(res, 200, { game: boardgames.clientState(g) });
     }
+    if (action === 'undo') {
+      const steps = g.aiSide ? 2 : 1;
+      boardgames.undoGame(g, steps);
+      return send(res, 200, { game: boardgames.clientState(g) });
+    }
     if (action === 'resign') {
       if (g.status === 'active') {
         const loser = g.aiSide ? (g.aiSide === 1 ? 2 : 1) : g.turn;
@@ -1486,15 +1641,30 @@ async function handle(req, res) {
     if (body.remove) {
       s.customCommands = s.customCommands.filter(c => c.id !== body.remove);
       save();
+    } else if (body.toggle) {
+      const target = s.customCommands.find(c => c.id === body.toggle);
+      if (target) {
+        target.enabled = target.enabled === false;
+        save();
+      }
     } else {
       const trigger = String(body.trigger || '').trim().slice(0, 40);
       const response = String(body.response || '').trim().slice(0, 1000);
-      const exact = body.exact !== false;
+      const matchMode = normalizeMatchMode(body.matchMode, ['prefix', 'contains', 'exact'], body.exact === false ? 'contains' : 'prefix');
+      const rawCd = Number(body.cooldown);
+      const cooldown = Number.isFinite(rawCd) ? Math.min(300, Math.max(0, Math.round(rawCd))) : 4;
+      const channelIds = normalizeChannelIds(guild, body.channelIds, body.channelId);
+      const editId = body.editId ? String(body.editId) : '';
+      const existing = editId ? s.customCommands.find(c => c.id === editId) : null;
       if (!trigger) error = 'Enter a trigger phrase (e.g. !rules).';
       else if (!response) error = 'Enter a reply message.';
-      else if (s.customCommands.length >= 25) error = 'Maximum 25 custom commands per server.';
-      else {
-        s.customCommands.push({ id: crypto.randomUUID(), trigger, response, exact });
+      else if (!existing && s.customCommands.length >= 35) error = 'Maximum 35 custom commands per server.';
+      else if (existing) {
+        Object.assign(existing, { trigger, response, matchMode, exact: matchMode !== 'contains', channelIds, cooldown, enabled: body.enabled !== false });
+        save();
+        log(`Updated custom command "${trigger}" in ${guild.name}`, 'command');
+      } else {
+        s.customCommands.push({ id: crypto.randomUUID(), trigger, response, matchMode, exact: matchMode !== 'contains', channelIds, cooldown, enabled: body.enabled !== false });
         save();
         log(`Added custom command "${trigger}" in ${guild.name}`, 'command');
       }
@@ -1504,11 +1674,25 @@ async function handle(req, res) {
       const g = settings(guild.id);
       g.autoreacts = (g.autoreacts || []).filter(r => r.id !== body.remove);
       save();
+    } else if (body.toggle) {
+      const g = settings(guild.id);
+      const target = (g.autoreacts || []).find(r => r.id === body.toggle);
+      if (target) {
+        target.enabled = target.enabled === false;
+        save();
+      }
     } else if (body.clear) {
       settings(guild.id).autoreacts = [];
       save();
     } else if (!String(body.emoji || '').trim()) error = 'Type an emoji first.';
-    else error = addReact(guild.id, body.emoji, body.word, body.channelId);
+    else error = addReact(guild.id, body.emoji, body.word, body.channelIds ?? body.channelId, {
+      editId: body.editId,
+      channelId: body.channelId,
+      matchMode: body.matchMode,
+      chance: body.chance,
+      reactToOwner: body.reactToOwner,
+      enabled: body.enabled,
+    });
   } else if (p === '/api/preset') {
     const s = settings(guild.id);
     const text = String(body.text || '').trim().slice(0, 2000);

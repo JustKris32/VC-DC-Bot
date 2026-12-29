@@ -693,6 +693,78 @@
     gap: 2px;
     flex-wrap: wrap;
   }
+  .list-row.is-paused { opacity: 0.62; }
+  .chan-picker {
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    margin-top: 6px;
+  }
+  .chan-picker-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .chan-picker-summary {
+    font-size: 12px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+  }
+  .chan-picker-actions {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .chan-picker-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+    gap: 4px 10px;
+    max-height: 156px;
+    overflow-y: auto;
+    padding: 4px 2px 2px;
+  }
+  .chan-check {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 6px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+  }
+  .chan-check:hover { background: rgba(148, 163, 184, 0.08); }
+  .chan-check input {
+    width: 15px;
+    height: 15px;
+    min-height: 15px;
+    margin: 0;
+    accent-color: var(--accent);
+    flex-shrink: 0;
+  }
+  .chan-check span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .inline-edit-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    margin-top: 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid rgba(88, 101, 242, 0.45);
+    background: rgba(88, 101, 242, 0.12);
+    font-size: 12px;
+    color: var(--text);
+  }
 
   .sticker-lookup-layout {
     display: grid;
@@ -1285,7 +1357,7 @@
           </div>
           <div class="metric">
             <div class="metric-val" id="mAvailable">0</div>
-            <div class="metric-lbl">Available commands</div>
+            <div class="metric-lbl" id="mAvailableSub">Available commands</div>
           </div>
         </div>
 
@@ -1548,6 +1620,7 @@
             <div id="bgMetaLine" class="cmd-meta" style="margin-top:8px;font-family:var(--font-mono);"></div>
 
             <div class="btn-row" style="margin-top:14px;">
+              <button type="button" class="btn secondary sm" id="bgUndoBtn" disabled>Undo</button>
               <button type="button" class="btn secondary sm" id="bgRestartBtn">Restart</button>
               <a class="btn secondary sm" id="bgPngLink" href="#" download="board-game.png" hidden>Save PNG</a>
               <button type="button" class="btn danger sm" id="bgResignBtn">Resign</button>
@@ -2188,6 +2261,89 @@ function renderCmdTargets() {
   $('runnerSend').disabled = !state.online || !cSel.value;
 }
 
+// Reusable multi-channel checkbox selector (empty selection = every channel)
+function makeChannelPicker(emptyLabel = 'Every channel') {
+  let channels = [];
+  const selected = new Set();
+  const root = el('div', { className: 'chan-picker' });
+  const summary = el('span', { className: 'chan-picker-summary', textContent: emptyLabel });
+  const filter = el('input', {
+    type: 'search',
+    placeholder: 'Filter channels...',
+    style: 'margin:0 0 6px;min-height:32px;padding:5px 9px;font-size:12px;',
+    hidden: true,
+  });
+  const listEl = el('div', { className: 'chan-picker-list' });
+  const syncSummary = () => {
+    if (!selected.size) {
+      summary.textContent = emptyLabel;
+      return;
+    }
+    const names = [...selected].map(id => channels.find(c => c.id === id)?.name).filter(Boolean);
+    if (!names.length) summary.textContent = `${selected.size} selected`;
+    else if (names.length <= 2) summary.textContent = `Only: ${names.map(n => '#' + n).join(', ')}`;
+    else summary.textContent = `${selected.size} selected (${names.slice(0, 2).map(n => '#' + n).join(', ')}...)`;
+  };
+  const draw = () => {
+    const q = (filter.value || '').toLowerCase().trim();
+    filter.hidden = channels.length <= 8;
+    const shown = q ? channels.filter(c => c.name.toLowerCase().includes(q)) : channels;
+    if (!shown.length) {
+      listEl.replaceChildren(el('span', { className: 'cmd-meta', textContent: channels.length ? 'No matching channels.' : 'No text channels found.' }));
+      syncSummary();
+      return;
+    }
+    listEl.replaceChildren(...shown.map(c => {
+      const cb = el('input', { type: 'checkbox', checked: selected.has(c.id), ariaLabel: `Channel #${c.name}` });
+      cb.onchange = () => {
+        if (cb.checked) selected.add(c.id);
+        else selected.delete(c.id);
+        syncSummary();
+      };
+      return el('label', { className: 'chan-check', title: `#${c.name}` }, cb, el('span', { textContent: `#${c.name}` }));
+    }));
+    syncSummary();
+  };
+  filter.oninput = draw;
+  const bar = el('div', { className: 'chan-picker-bar' },
+    summary,
+    el('div', { className: 'chan-picker-actions' },
+      el('button', { type: 'button', className: 'chip-btn', textContent: 'Select all', onclick: () => {
+        for (const c of channels) selected.add(c.id);
+        draw();
+      } }),
+      el('button', { type: 'button', className: 'chip-btn', textContent: 'All (clear)', onclick: () => {
+        selected.clear();
+        draw();
+      } })
+    )
+  );
+  root.append(bar, filter, listEl);
+  return {
+    root,
+    setChannels(next) {
+      const list = Array.isArray(next) ? next : [];
+      const key = list.map(c => c.id + ':' + c.name).join('|');
+      if (root.dataset.key === key) return;
+      root.dataset.key = key;
+      channels = list;
+      for (const id of [...selected]) {
+        if (!channels.some(c => c.id === id)) selected.delete(id);
+      }
+      draw();
+    },
+    getValue() { return [...selected]; },
+    setValue(ids) {
+      selected.clear();
+      for (const id of (Array.isArray(ids) ? ids : [])) {
+        if (id) selected.add(String(id));
+      }
+      draw();
+    },
+    clear() { selected.clear(); filter.value = ''; draw(); },
+  };
+}
+
 // Per-server UI builder across Overview, Chat, Compose, Automation, Settings
 function makeServerViews(id) {
   const v = {
@@ -2215,18 +2371,29 @@ function makeServerViews(id) {
     embPrevFooter: el('div', { className: 'embed-footer' }),
     embPreview: el('div', { className: 'embed-preview' }),
     // Automation
+    ccEditId: '',
     ccTrigger: el('input', { type: 'text', maxLength: 40, placeholder: '!rules' }),
-    ccResponse: el('textarea', { rows: 2, maxLength: 1000, placeholder: 'Hey {user}, check out #rules!' }),
-    ccExact: el('input', { type: 'checkbox', checked: true }),
+    ccResponse: el('textarea', { rows: 2, maxLength: 1000, placeholder: 'Hey {user}, welcome to {server} ({channel})!' }),
+    ccMatchMode: el('select'),
+    ccCooldown: el('input', { type: 'number', min: 0, max: 300, value: '4' }),
+    ccWhere: makeChannelPicker('All channels (no restriction)'),
+    ccEditBanner: el('div', { className: 'inline-edit-banner', hidden: true }),
+    ccSubmitBtn: el('button', { type: 'button', className: 'btn', textContent: 'Add command' }),
     ccList: el('div', { className: 'list-stack' }),
+    arEditId: '',
     arEmoji: el('input', { type: 'text', placeholder: '🔥, :name:, or <:name:id>' }),
     arEmojiFilter: el('input', { type: 'search', placeholder: 'Filter server emojis...', style: 'margin-top:0;min-height:34px;padding:6px 10px;font-size:12px;' }),
     arEmojiGrid: el('div', { className: 'emoji-picker-grid' }),
     arEmojiBox: el('div', { className: 'emoji-picker-box', hidden: true }),
     arEmojiPicked: el('div', { className: 'cmd-meta', style: 'margin-top:6px;display:flex;align-items:center;gap:6px;', hidden: true }),
     arEmojis: [],
-    arWord: el('input', { type: 'text', placeholder: 'Any message' }),
-    arWhere: edited(el('select')),
+    arWord: el('input', { type: 'text', maxLength: 60, placeholder: 'Any message' }),
+    arMatchMode: el('select'),
+    arChance: el('input', { type: 'number', min: 1, max: 100, value: '100' }),
+    arReactOwner: el('input', { type: 'checkbox' }),
+    arWhere: makeChannelPicker('Every channel (check channels to limit)'),
+    arEditBanner: el('div', { className: 'inline-edit-banner', hidden: true }),
+    arSubmitBtn: el('button', { type: 'button', className: 'btn', textContent: 'Add rule' }),
     arList: el('div', { className: 'list-stack' }),
     // Settings
     reminder: edited(el('select')),
@@ -2238,6 +2405,12 @@ function makeServerViews(id) {
     leaveAt: edited(el('input', { type: 'time' })),
   };
   for (const n of [1, 2, 3, 6, 12]) v.every.add(new Option(n === 1 ? 'Every hour' : `Every ${n} hours`, n));
+  v.ccMatchMode.add(new Option('Prefix (!cmd or !cmd ...)', 'prefix'));
+  v.ccMatchMode.add(new Option('Exact message only', 'exact'));
+  v.ccMatchMode.add(new Option('Contains anywhere', 'contains'));
+  v.arMatchMode.add(new Option('Contains word/phrase', 'contains'));
+  v.arMatchMode.add(new Option('Exact message', 'exact'));
+  v.arMatchMode.add(new Option('Starts with', 'startsWith'));
 
   const panelWithTitle = (...children) => {
     const h = el('h2');
@@ -2389,38 +2562,128 @@ function makeServerViews(id) {
   v.arEmojiFilter.oninput = () => v.drawArEmojis(v.arEmojis);
   v.arEmojiBox.append(v.arEmojiFilter, v.arEmojiGrid);
 
+  const resetCcForm = () => {
+    v.ccEditId = '';
+    v.ccTrigger.value = '';
+    v.ccResponse.value = '';
+    v.ccMatchMode.value = 'prefix';
+    v.ccCooldown.value = '4';
+    v.ccWhere.clear();
+    v.ccSubmitBtn.textContent = 'Add command';
+    v.ccEditBanner.hidden = true;
+    v.ccEditBanner.replaceChildren();
+  };
+  const resetArForm = () => {
+    v.arEditId = '';
+    v.arEmoji.value = '';
+    v.arWord.value = '';
+    v.arMatchMode.value = 'contains';
+    v.arChance.value = '100';
+    v.arReactOwner.checked = false;
+    v.arWhere.clear();
+    v.arSubmitBtn.textContent = 'Add rule';
+    v.arEditBanner.hidden = true;
+    v.arEditBanner.replaceChildren();
+    syncArPicked();
+  };
+  v.loadCcEdit = cc => {
+    v.ccEditId = cc.id;
+    v.ccTrigger.value = cc.trigger || '';
+    v.ccResponse.value = cc.response || '';
+    v.ccMatchMode.value = cc.matchMode || (cc.exact === false ? 'contains' : 'prefix');
+    v.ccCooldown.value = String(cc.cooldown ?? 4);
+    v.ccWhere.setValue(cc.channelIds || []);
+    v.ccSubmitBtn.textContent = 'Save changes';
+    v.ccEditBanner.hidden = false;
+    v.ccEditBanner.replaceChildren(
+      el('span', { textContent: `Editing "${cc.trigger}"` }),
+      el('button', { type: 'button', className: 'chip-btn', textContent: 'Cancel edit', onclick: resetCcForm })
+    );
+    v.ccTrigger.focus();
+  };
+  v.loadArEdit = r => {
+    v.arEditId = r.id;
+    v.arEmoji.value = r.emoji || '';
+    v.arWord.value = r.word || '';
+    v.arMatchMode.value = r.matchMode || 'contains';
+    v.arChance.value = String(r.chance ?? 100);
+    v.arReactOwner.checked = Boolean(r.reactToOwner);
+    v.arWhere.setValue(r.channelIds || []);
+    v.arSubmitBtn.textContent = 'Save changes';
+    v.arEditBanner.hidden = false;
+    v.arEditBanner.replaceChildren(
+      el('span', { textContent: `Editing rule (${r.emojiLabel || r.emoji})` }),
+      el('button', { type: 'button', className: 'chip-btn', textContent: 'Cancel edit', onclick: resetArForm })
+    );
+    syncArPicked();
+    v.arEmoji.focus();
+  };
+  v.ccSubmitBtn.onclick = async () => {
+    const payload = {
+      guildId: id,
+      editId: v.ccEditId || undefined,
+      trigger: v.ccTrigger.value,
+      response: v.ccResponse.value,
+      matchMode: v.ccMatchMode.value,
+      cooldown: Number(v.ccCooldown.value),
+      channelIds: v.ccWhere.getValue(),
+    };
+    const ok = await act('custom-command', payload, v.ccEditId ? 'Command updated' : 'Custom command added');
+    if (ok) resetCcForm();
+  };
+  v.arSubmitBtn.onclick = async () => {
+    const payload = {
+      guildId: id,
+      editId: v.arEditId || undefined,
+      emoji: v.arEmoji.value,
+      word: v.arWord.value,
+      matchMode: v.arMatchMode.value,
+      chance: Number(v.arChance.value),
+      reactToOwner: v.arReactOwner.checked,
+      channelIds: v.arWhere.getValue(),
+    };
+    const ok = await act('autoreact', payload, v.arEditId ? 'Rule updated' : 'Rule added');
+    if (ok) resetArForm();
+  };
+
   $('autoServers').append(el('div', { className: 'grid-2', style: 'margin-bottom:16px;' },
     panelWithTitle(
-      el('p', { className: 'sub', textContent: 'Custom auto-reply commands. Use {user} and {server} placeholders.' }),
+      el('p', { className: 'sub', textContent: 'Custom auto-reply commands. Variables: {user}, {server}, {channel}, {members}, {date}, {time}, {random:1-100}.' }),
       v.ccList,
+      v.ccEditBanner,
       field('Trigger (e.g. !rules)', v.ccTrigger),
       field('Response', v.ccResponse),
-      el('label', { className: 'check-line' }, v.ccExact, 'Match exact command prefix'),
+      el('div', { className: 'row-2' },
+        field('Match mode', v.ccMatchMode),
+        field('Cooldown (seconds)', v.ccCooldown)
+      ),
+      field('Limit to channels (leave unchecked for every channel)', v.ccWhere.root),
       el('div', { className: 'btn-row' },
-        el('button', { type: 'button', className: 'btn', textContent: 'Add command', onclick: async () => {
-          if (await act('custom-command', { guildId: id, trigger: v.ccTrigger.value, response: v.ccResponse.value, exact: v.ccExact.checked }, 'Custom command added')) {
-            v.ccTrigger.value = ''; v.ccResponse.value = '';
-          }
-        } })
+        v.ccSubmitBtn
       )
     ),
     el('div', { className: 'panel' },
       el('h2', { textContent: 'Auto-React Rules' }),
-      el('p', { className: 'sub', textContent: 'Automatically react with a Unicode or custom server emoji when messages match.' }),
+      el('p', { className: 'sub', textContent: 'Automatically react with Unicode or custom server emojis. Check one or more channels, or leave all unchecked for every channel.' }),
       v.arList,
+      v.arEditBanner,
       field('Emoji (Unicode, :name:, <:name:id>, or pick below)', v.arEmoji),
       v.arEmojiPicked,
       v.arEmojiBox,
-      field('Only if message contains', v.arWord),
-      field('Only in channel', v.arWhere),
+      el('div', { className: 'row-2' },
+        field('Message text filter (blank = any)', v.arWord),
+        field('Match mode', v.arMatchMode)
+      ),
+      el('div', { className: 'row-2', style: 'align-items:end;' },
+        field('Trigger chance (%)', v.arChance),
+        el('label', { className: 'check-line', style: 'margin-top:0;padding-bottom:10px;' }, v.arReactOwner, 'Also react to owner messages')
+      ),
+      field('Channels (check specific channels, or leave unchecked for all)', v.arWhere.root),
       el('div', { className: 'btn-row' },
-        el('button', { type: 'button', className: 'btn', textContent: 'Add rule', onclick: async () => {
-          if (await act('autoreact', { guildId: id, emoji: v.arEmoji.value, word: v.arWord.value, channelId: v.arWhere.value }, 'Rule added')) {
-            v.arEmoji.value = ''; v.arWord.value = ''; syncArPicked();
-          }
-        } }),
+        v.arSubmitBtn,
         el('button', { type: 'button', className: 'btn danger sm', textContent: 'Remove all', onclick: async () => {
           if (await askConfirm('Remove all auto-react rules?', 'This clears every reaction rule for this server.', 'Remove all', true)) {
+            resetArForm();
             act('autoreact', { guildId: id, clear: true }, 'Cleared rules');
           }
         } })
@@ -2751,6 +3014,12 @@ function render(d) {
   $('mServers').textContent = String((d.guilds || []).length);
   $('mCommands').textContent = String(d.stats?.totalCommands || 0);
   $('mAvailable').textContent = String(d.stats?.commandCount || catalog.length);
+  const stCount = d.stats?.stickerCount || (d.savedStickers || []).length;
+  const gActive = (d.stats?.chessActive || 0) + (d.stats?.arcadeActive || 0);
+  const subParts = ['Available commands'];
+  if (stCount) subParts.push(`${stCount} saved stickers`);
+  if (gActive) subParts.push(`${gActive} active games`);
+  $('mAvailableSub').textContent = subParts.join(' · ');
 
   fillInput($('statusText'), d.botStatus);
   fillSelect($('presence'), d.presence);
@@ -2861,7 +3130,8 @@ function render(d) {
     fillSelect(v.voice, g.saved, g.voice);
     fillSelect(v.sayTo, v.sayTo.value, g.text);
     fillSelect(v.embTo, v.embTo.value, g.text);
-    fillSelect(v.arWhere, v.arWhere.value, g.text, 'Every channel');
+    v.arWhere.setChannels(g.text);
+    v.ccWhere.setChannels(g.text);
     fillSelect(v.alerts, g.settings.alerts, g.text, 'Off');
     fillSelect(v.inbox, g.settings.inbox, g.text, 'Off');
     fillSelect(v.reminder, g.settings.reminder, g.text, 'Off');
@@ -2902,16 +3172,31 @@ function render(d) {
         el('button', { type: 'button', className: 'btn secondary sm', textContent: 'Copy', onclick: () => copyText(m.text) })
       ), 'No sent messages yet.');
 
-    renderList(v.ccList, g.customCommands || [], cc =>
-      el('div', { className: 'list-row' },
+    renderList(v.ccList, g.customCommands || [], cc => {
+      const paused = cc.enabled === false;
+      const modeLbl = cc.matchMode === 'contains' ? 'contains' : cc.matchMode === 'exact' ? 'exact' : 'prefix';
+      const meta = [
+        paused ? 'Paused' : null,
+        modeLbl,
+        cc.channelSummary || 'Every channel',
+        cc.cooldown ? `${cc.cooldown}s cd` : 'no cd',
+        cc.response,
+      ].filter(Boolean).join(' · ');
+      return el('div', { className: 'list-row' + (paused ? ' is-paused' : '') },
         el('div', { className: 'list-main' },
           el('p', { className: 'list-title', textContent: cc.trigger }),
-          el('div', { className: 'list-meta', textContent: `${cc.exact === false ? 'contains' : 'prefix'} · ${cc.response}` })
+          el('div', { className: 'list-meta', textContent: meta })
         ),
-        el('button', { type: 'button', className: 'btn danger sm', textContent: 'Delete', onclick: () => act('custom-command', { guildId: g.id, remove: cc.id }, 'Removed') })
-      ), 'No custom commands yet.');
+        el('div', { className: 'list-actions' },
+          el('button', { type: 'button', className: 'btn secondary sm', textContent: paused ? 'Enable' : 'Pause', onclick: () => act('custom-command', { guildId: g.id, toggle: cc.id }, paused ? 'Enabled' : 'Paused') }),
+          el('button', { type: 'button', className: 'btn secondary sm', textContent: 'Edit', onclick: () => v.loadCcEdit(cc) }),
+          el('button', { type: 'button', className: 'btn danger sm', textContent: 'Delete', onclick: () => act('custom-command', { guildId: g.id, remove: cc.id }, 'Removed') })
+        )
+      );
+    }, 'No custom commands yet.');
 
     renderList(v.arList, g.autoreacts || [], r => {
+      const paused = r.enabled === false;
       const title = el('p', { className: 'list-title ar-rule-title' });
       const eUrl = safeUrl(r.emojiUrl);
       if (eUrl) {
@@ -2921,13 +3206,24 @@ function render(d) {
       } else {
         title.append(el('span', { style: 'margin-right:6px;', textContent: r.emoji }));
       }
-      title.append(el('span', { textContent: r.word ? `"${r.word}"` : 'any message' }));
-      return el('div', { className: 'list-row' },
+      const modeLbl = r.matchMode === 'exact' ? 'exact: ' : r.matchMode === 'startsWith' ? 'starts with: ' : '';
+      title.append(el('span', { textContent: r.word ? `${modeLbl}"${r.word}"` : 'any message' }));
+      const meta = [
+        paused ? 'Paused' : null,
+        r.channelSummary || (r.channel ? `#${r.channel}` : 'Every channel'),
+        (r.chance && r.chance < 100) ? `${r.chance}% chance` : null,
+        r.reactToOwner ? 'includes owner' : null,
+      ].filter(Boolean).join(' · ');
+      return el('div', { className: 'list-row' + (paused ? ' is-paused' : '') },
         el('div', { className: 'list-main' },
           title,
-          el('div', { className: 'list-meta', textContent: r.channel ? `#${r.channel}` : 'Every channel' })
+          el('div', { className: 'list-meta', textContent: meta })
         ),
-        el('button', { type: 'button', className: 'btn danger sm', textContent: 'Delete', onclick: () => act('autoreact', { guildId: g.id, remove: r.id }, 'Removed') })
+        el('div', { className: 'list-actions' },
+          el('button', { type: 'button', className: 'btn secondary sm', textContent: paused ? 'Enable' : 'Pause', onclick: () => act('autoreact', { guildId: g.id, toggle: r.id }, paused ? 'Enabled' : 'Paused') }),
+          el('button', { type: 'button', className: 'btn secondary sm', textContent: 'Edit', onclick: () => v.loadArEdit(r) }),
+          el('button', { type: 'button', className: 'btn danger sm', textContent: 'Delete', onclick: () => act('autoreact', { guildId: g.id, remove: r.id }, 'Removed') })
+        )
       );
     }, 'No auto-react rules yet.');
   }
@@ -3720,9 +4016,11 @@ function renderBgBoard() {
   }
   $('bgCommentary').textContent = g.commentary || '';
   const metaParts = [`${g.p1Name} vs ${g.p2Name}`];
+  if (g.moveCount) metaParts.push(`Move ${g.moveCount}`);
   if (g.type === 'othello' && g.counts) metaParts.push(`Black ${g.counts.b} · White ${g.counts.w}`);
   if (g.aiSide) metaParts.push(`AI: ${g.aiLevel}`);
   $('bgMetaLine').textContent = metaParts.join(' · ');
+  $('bgUndoBtn').disabled = !g.canUndo;
   $('bgResignBtn').disabled = g.status !== 'active';
   $('bgPngLink').hidden = false;
   $('bgPngLink').href = `/api/games/board.png?id=${encodeURIComponent(g.id)}&t=${Date.now()}`;
@@ -3794,6 +4092,17 @@ async function loadDiscordArcade() {
 buildBgPicker();
 $('bgNewTop').onclick = startNewWebBoardGame;
 $('bgRestartBtn').onclick = startNewWebBoardGame;
+$('bgUndoBtn').onclick = async () => {
+  if (!bgGame || !bgGame.canUndo || bgBusy) return;
+  bgBusy = true;
+  try {
+    const data = await api('/api/games/web/undo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: bgGame.id }) });
+    bgGame = data.game;
+    bgCkSel = bgGame.type === 'checkers' && bgGame.mustJumpFrom >= 0 ? bgGame.mustJumpFrom : -1;
+    renderBgBoard();
+  } catch (e) { toast(e.message, true); }
+  finally { bgBusy = false; }
+};
 $('bgOpponent').onchange = startNewWebBoardGame;
 $('bgLevel').onchange = startNewWebBoardGame;
 $('bgResignBtn').onclick = async () => {
