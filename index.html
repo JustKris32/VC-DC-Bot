@@ -889,6 +889,356 @@
   @media (prefers-reduced-motion: reduce) {
     * { transition: none !important; animation: none !important; }
   }
+  /* Chess Arena */
+  .chess-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 500px) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .chess-board-wrap {
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px;
+  }
+  .chess-board {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    user-select: none;
+    touch-action: manipulation;
+  }
+  .chess-sq {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    cursor: pointer;
+    background: var(--sq-light);
+    transition: filter 120ms;
+  }
+  .chess-sq.dark { background: var(--sq-dark); }
+  .chess-sq:hover { filter: brightness(1.08); }
+  .chess-sq.last { background: var(--sq-last-light); }
+  .chess-sq.dark.last { background: var(--sq-last-dark); }
+  .chess-sq.selected { box-shadow: inset 0 0 0 3px var(--accent); background: var(--sq-sel); }
+  .chess-sq.hint { box-shadow: inset 0 0 0 3px #f59e0b; }
+  .chess-sq.check::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle, rgba(239, 68, 68, 0.85) 0%, rgba(239, 68, 68, 0.25) 60%, transparent 100%);
+    pointer-events: none;
+  }
+  .chess-sq.target::after {
+    content: '';
+    position: absolute;
+    width: 28%;
+    height: 28%;
+    border-radius: 50%;
+    background: rgba(15, 23, 42, 0.42);
+    pointer-events: none;
+  }
+  .chess-sq.capture::after {
+    content: '';
+    position: absolute;
+    inset: 8%;
+    border-radius: 50%;
+    border: 4px solid rgba(99, 102, 241, 0.85);
+    background: transparent;
+    pointer-events: none;
+  }
+  .chess-sq svg {
+    position: relative;
+    width: 86%;
+    height: 86%;
+    pointer-events: none;
+    filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.35));
+  }
+  .chess-coord {
+    position: absolute;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+    pointer-events: none;
+    opacity: 0.78;
+    color: var(--sq-dark);
+  }
+  .chess-sq.dark .chess-coord { color: var(--sq-light); }
+  .chess-coord.rank { top: 3px; left: 3px; }
+  .chess-coord.file { bottom: 2px; right: 3px; }
+
+  .chess-board.theme-slate {
+    --sq-light: #7d879e; --sq-dark: #364156;
+    --sq-last-light: #8294d6; --sq-last-dark: #5865c8;
+    --sq-sel: rgba(99, 102, 241, 0.65);
+  }
+  .chess-board.theme-walnut {
+    --sq-light: #f0d9b5; --sq-dark: #b58863;
+    --sq-last-light: #cdd26a; --sq-last-dark: #aaa23a;
+    --sq-sel: rgba(95, 168, 120, 0.65);
+  }
+  .chess-board.theme-emerald {
+    --sq-light: #ebecd0; --sq-dark: #739552;
+    --sq-last-light: #f5f682; --sq-last-dark: #b9ca43;
+    --sq-sel: rgba(56, 189, 248, 0.65);
+  }
+  .chess-board.theme-crimson {
+    --sq-light: #e2d0d4; --sq-dark: #80384a;
+    --sq-last-light: #eec476; --sq-last-dark: #b07638;
+    --sq-sel: rgba(236, 72, 153, 0.6);
+  }
+
+  .chess-moves {
+    max-height: 190px;
+    overflow-y: auto;
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.7;
+    font-variant-numeric: tabular-nums;
+  }
+  .chess-move-row {
+    display: grid;
+    grid-template-columns: 36px 1fr 1fr;
+    gap: 8px;
+  }
+  .chess-games-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 12px;
+    margin-top: 12px;
+  }
+  .chess-game-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .chess-game-card img {
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: 6px;
+    object-fit: cover;
+    display: block;
+    background: var(--bg);
+  }
+  .chess-promo-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .chess-promo-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 10px 6px;
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .chess-promo-btn:hover { border-color: var(--accent); background: var(--surface-hover); }
+  .chess-promo-btn svg { width: 38px; height: 38px; }
+  .chess-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    padding: 6px 2px;
+    min-height: 28px;
+  }
+  .chess-caps {
+    font-size: 15px;
+    letter-spacing: 1px;
+    color: var(--muted);
+    min-height: 20px;
+  }
+  @media (max-width: 960px) {
+    .chess-layout { grid-template-columns: 1fr; }
+  }
+  /* Board Games Arcade */
+  .c4-board {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 8px;
+    background: #254896;
+    border: 2px solid #1d3a78;
+    border-radius: 12px;
+    padding: 12px;
+    max-width: 480px;
+  }
+  .c4-cell {
+    aspect-ratio: 1 / 1;
+    border-radius: 50%;
+    border: 0;
+    padding: 0;
+    background: #0f1520;
+    cursor: pointer;
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.5);
+    transition: transform 120ms, box-shadow 120ms;
+  }
+  .c4-cell:hover { filter: brightness(1.12); }
+  .c4-cell.p1 { background: radial-gradient(circle at 35% 32%, #ff8a8f, #dc3a42 58%, #9b1c22); box-shadow: inset 0 -2px 4px rgba(0,0,0,0.28); }
+  .c4-cell.p2 { background: radial-gradient(circle at 35% 32%, #fef08a, #eab308 58%, #a16207); box-shadow: inset 0 -2px 4px rgba(0,0,0,0.28); }
+  .c4-cell.last { box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.78); }
+  .c4-cell.win { box-shadow: 0 0 0 4px #ffffff, 0 0 12px rgba(250, 204, 21, 0.85); }
+
+  .ck-board {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    width: 100%;
+    max-width: 460px;
+    aspect-ratio: 1 / 1;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+  }
+  .ck-sq {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    padding: 0;
+    background: #ebd6b8;
+    cursor: pointer;
+  }
+  .ck-sq.dark { background: #8a563c; }
+  .ck-sq.last { background: #d6c878; }
+  .ck-sq.dark.last { background: #a8863e; }
+  .ck-sq.selected { box-shadow: inset 0 0 0 3px var(--accent); }
+  .ck-disc {
+    width: 76%;
+    height: 76%;
+    border-radius: 50%;
+    position: relative;
+    pointer-events: none;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.45);
+  }
+  .ck-disc.p1 { background: radial-gradient(circle at 35% 32%, #f87171, #dc2626 62%, #991b1b); border: 2px solid #fca5a5; }
+  .ck-disc.p2 { background: radial-gradient(circle at 35% 32%, #64748b, #1e293b 62%, #0f172a); border: 2px solid #94a3b8; }
+  .ck-disc.king::after {
+    content: 'K';
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-weight: 800;
+    font-size: 14px;
+    color: #facc15;
+    text-shadow: 0 1px 2px #000;
+  }
+  .ck-sq.target::after {
+    content: '';
+    width: 28%;
+    height: 28%;
+    border-radius: 50%;
+    background: rgba(99, 102, 241, 0.9);
+    position: absolute;
+    pointer-events: none;
+  }
+
+  .ot-board {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    width: 100%;
+    max-width: 460px;
+    aspect-ratio: 1 / 1;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 2px solid #143624;
+    background: #143624;
+    gap: 1px;
+  }
+  .ot-sq {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    padding: 0;
+    background: #1e623e;
+    cursor: pointer;
+  }
+  .ot-sq.alt { background: #226c44; }
+  .ot-sq:hover { filter: brightness(1.08); }
+  .ot-disc {
+    width: 78%;
+    height: 78%;
+    border-radius: 50%;
+    pointer-events: none;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.45);
+  }
+  .ot-disc.p1 { background: radial-gradient(circle at 35% 30%, #475569, #0f172a 70%); }
+  .ot-disc.p2 { background: radial-gradient(circle at 35% 30%, #ffffff, #cbd5e1 72%); }
+  .ot-disc.last { box-shadow: 0 0 0 3px #facc15; }
+  .ot-disc.flipped { box-shadow: 0 0 0 2px #7dd3fc; }
+  .ot-hint {
+    width: 34%;
+    height: 34%;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: #0b0e14;
+    pointer-events: none;
+  }
+  .ot-hint.b { background: rgba(15, 23, 42, 0.48); color: #f8fafc; }
+
+  .ttt-board {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    max-width: 360px;
+    aspect-ratio: 1 / 1;
+  }
+  .ttt-cell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    font-family: var(--font-mono);
+    font-size: 56px;
+    font-weight: 800;
+    color: var(--text);
+    cursor: pointer;
+    transition: background 120ms, border-color 120ms;
+  }
+  .ttt-cell:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--accent); }
+  .ttt-cell:disabled { cursor: default; }
+  .ttt-cell.p1 { color: #818cf8; }
+  .ttt-cell.p2 { color: #fb7185; }
+  .ttt-cell.win { border-color: #facc15; background: rgba(250, 204, 21, 0.14); }
 </style>
 </head>
 <body>
@@ -1054,6 +1404,181 @@
         </div>
       </section>
 
+      <!-- CHESS ARENA -->
+      <section data-page="chess" hidden>
+        <div class="page-head">
+          <div>
+            <h1>Chess Arena</h1>
+            <p>Play live Chess or Chess960 against the built-in AI (or pass-and-play), download board PNGs, and track active Discord /chess matches.</p>
+          </div>
+          <button type="button" class="btn" id="chessNewTop">New Game</button>
+        </div>
+
+        <div class="panel" style="margin-bottom:16px;">
+          <div class="row-2" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); align-items: end;">
+            <label class="field" style="margin-top:0;">Mode
+              <select id="chessMode">
+                <option value="standard">Standard Chess</option>
+                <option value="chess960">Chess960 (Fischer Random)</option>
+                <option value="pass">Pass &amp; Play (2 Players)</option>
+              </select>
+            </label>
+            <label class="field" style="margin-top:0;">AI Difficulty
+              <select id="chessLevel">
+                <option value="easy">Easy — Chill Bot</option>
+                <option value="medium" selected>Medium — Club Bot</option>
+                <option value="hard">Hard — Grandmaster</option>
+              </select>
+            </label>
+            <label class="field" style="margin-top:0;">Your Color
+              <select id="chessColor">
+                <option value="w">White</option>
+                <option value="b">Black</option>
+                <option value="random">Random</option>
+              </select>
+            </label>
+            <label class="field" style="margin-top:0;">Board Theme
+              <select id="chessTheme">
+                <option value="slate">Slate</option>
+                <option value="walnut">Walnut</option>
+                <option value="emerald">Emerald</option>
+                <option value="crimson">Crimson</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="chess-layout">
+          <div class="chess-board-wrap">
+            <div class="chess-bar">
+              <strong id="chessTopPlayer">Black</strong>
+              <span class="chess-caps" id="chessTopCaps"></span>
+            </div>
+            <div class="chess-board theme-slate" id="chessBoard" aria-label="Interactive Chessboard"></div>
+            <div class="chess-bar">
+              <strong id="chessBottomPlayer">White</strong>
+              <span class="chess-caps" id="chessBottomCaps"></span>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h2 id="chessStatusTitle">Ready to play</h2>
+            <p class="sub" id="chessCommentary" style="margin-top:4px;">Click a piece to see legal moves and highlights.</p>
+            <div id="chessOpeningLine" class="cmd-meta" style="margin-top:8px;font-family:var(--font-mono);"></div>
+
+            <div class="btn-row" style="margin-top:14px;">
+              <button type="button" class="btn secondary sm" id="chessUndoBtn">Undo</button>
+              <button type="button" class="btn secondary sm" id="chessHintBtn">Hint</button>
+              <button type="button" class="btn secondary sm" id="chessFlipBtn">Flip</button>
+              <button type="button" class="btn secondary sm" id="chessPgnBtn">Copy PGN</button>
+              <a class="btn secondary sm" id="chessPngLink" href="#" download="chess-board.png" hidden>Save PNG</a>
+              <button type="button" class="btn danger sm" id="chessResignBtn">Resign</button>
+            </div>
+
+            <div style="margin-top:16px;">
+              <h3 style="margin:0 0 8px;">Move History</h3>
+              <div class="chess-moves" id="chessMoves"><span class="sub">No moves yet.</span></div>
+            </div>
+
+            <div id="chessShareWrap" style="margin-top:16px;border-top:1px solid var(--border);padding-top:12px;">
+              <h3 style="margin:0 0 6px;">Share to Discord</h3>
+              <div class="row-2" style="align-items:end;">
+                <label class="field" style="margin-top:0;">Channel
+                  <select id="chessShareChannel"></select>
+                </label>
+                <button type="button" class="btn secondary sm" id="chessShareBtn">Post Snapshot</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-top:16px;">
+          <div class="panel">
+            <h2>Active Discord Games</h2>
+            <p class="sub">Live matches started in Discord with <code>/chess</code>.</p>
+            <div id="discordChessGames"></div>
+          </div>
+          <div class="panel">
+            <h2>Discord Chess Leaderboard</h2>
+            <p class="sub">Recorded Wins / Draws / Losses from Discord matches.</p>
+            <div class="list-stack" id="chessLeaderboard"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- BOARD GAMES ARCADE -->
+      <section data-page="games" hidden>
+        <div class="page-head">
+          <div>
+            <h1>Board Games Arcade</h1>
+            <p>Play Connect Four, Checkers, Othello, and Tic-Tac-Toe right here or in Discord with <code>/connect4</code>, <code>/checkers</code>, <code>/othello</code>, and <code>/tictactoe</code>.</p>
+          </div>
+          <button type="button" class="btn" id="bgNewTop">New Match</button>
+        </div>
+
+        <div class="panel" style="margin-bottom:16px;">
+          <div style="display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap;">
+            <div class="seg-group" id="bgPicker"></div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end;">
+              <label class="field" style="margin-top:0;min-width:140px;">Opponent
+                <select id="bgOpponent">
+                  <option value="ai">Bot AI</option>
+                  <option value="pass">Pass &amp; Play</option>
+                </select>
+              </label>
+              <label class="field" style="margin-top:0;min-width:130px;">AI Difficulty
+                <select id="bgLevel">
+                  <option value="easy">Easy</option>
+                  <option value="medium" selected>Medium</option>
+                  <option value="hard">Hard</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="chess-layout">
+          <div class="chess-board-wrap" style="display:flex;flex-direction:column;align-items:center;">
+            <div id="bgBoardHost" style="width:100%;display:flex;justify-content:center;"></div>
+          </div>
+
+          <div class="panel">
+            <h2 id="bgStatusTitle">Select a game</h2>
+            <p class="sub" id="bgCommentary" style="margin-top:4px;"></p>
+            <div id="bgMetaLine" class="cmd-meta" style="margin-top:8px;font-family:var(--font-mono);"></div>
+
+            <div class="btn-row" style="margin-top:14px;">
+              <button type="button" class="btn secondary sm" id="bgRestartBtn">Restart</button>
+              <a class="btn secondary sm" id="bgPngLink" href="#" download="board-game.png" hidden>Save PNG</a>
+              <button type="button" class="btn danger sm" id="bgResignBtn">Resign</button>
+            </div>
+
+            <div style="margin-top:16px;border-top:1px solid var(--border);padding-top:12px;">
+              <h3 style="margin:0 0 6px;">Share Snapshot to Discord</h3>
+              <div class="row-2" style="align-items:end;">
+                <label class="field" style="margin-top:0;">Channel
+                  <select id="bgShareChannel"></select>
+                </label>
+                <button type="button" class="btn secondary sm" id="bgShareBtn">Post Snapshot</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-top:16px;">
+          <div class="panel">
+            <h2>Active Discord Matches</h2>
+            <p class="sub">Recent Connect Four, Checkers, Othello, and Tic-Tac-Toe games in Discord.</p>
+            <div id="discordArcadeGames"></div>
+          </div>
+          <div class="panel">
+            <h2>Arcade Leaderboard</h2>
+            <p class="sub">Combined W / D / L across Discord board games.</p>
+            <div class="list-stack" id="arcadeLeaderboard"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- CHAT -->
       <section data-page="chat" hidden>
         <div class="page-head">
@@ -1192,6 +1717,8 @@ const $ = id => document.getElementById(id);
 const NAV_ITEMS = [
   ['home', 'Overview'],
   ['cmd', 'Commands'],
+  ['chess', 'Chess'],
+  ['games', 'Games'],
   ['stickers', 'Stickers'],
   ['chat', 'Chat'],
   ['msg', 'Compose'],
@@ -1442,6 +1969,8 @@ function showTab(name) {
   const found = NAV_ITEMS.find(x => x[0] === name);
   $('topCrumb').textContent = found ? found[1] : 'Overview';
   if (name === 'chat') setTimeout(() => { for (const c of chats) delete c.feed.dataset.key; poll(); });
+  if (name === 'chess') { ensureWebChess(); loadDiscordChess(); }
+  if (name === 'games') { ensureWebBoardGame(); loadDiscordArcade(); }
 }
 
 function fillSelect(input, value, items, emptyLabel) {
@@ -2681,6 +3210,606 @@ edited($('statusText'));
 edited($('presence'));
 $('saveProfile').onclick = async () => {
   if (await act('botstatus', { text: $('statusText').value, presence: $('presence').value }, 'Profile saved')) clean($('statusText'), $('presence'));
+};
+
+// Chess Arena
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const CHESS_FILES = 'abcdefgh';
+let chessGame = null;
+let chessSelected = -1;
+let chessHint = null;
+let chessBusy = false;
+
+function makePieceSvg(piece) {
+  const isW = piece === piece.toUpperCase();
+  const type = piece.toLowerCase();
+  const fill = isW ? '#f8fafc' : '#1e2433';
+  const stroke = isW ? '#1a2030' : '#dce3f0';
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 45 45');
+  svg.setAttribute('aria-hidden', 'true');
+  const g = document.createElementNS(SVG_NS, 'g');
+  g.setAttribute('fill', fill);
+  g.setAttribute('stroke', stroke);
+  g.setAttribute('stroke-width', '1.8');
+  g.setAttribute('stroke-linecap', 'round');
+  g.setAttribute('stroke-linejoin', 'round');
+
+  const add = (tag, attrs) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    g.append(node);
+  };
+  if (type === 'p') {
+    add('circle', { cx: '22.5', cy: '13', r: '5.2' });
+    add('path', { d: 'M16 20c0-2 13-2 13 0l-2 4 4 11H14l4-11z' });
+    add('rect', { x: '11', y: '35', width: '23', height: '4', rx: '2' });
+  } else if (type === 'r') {
+    add('path', { d: 'M9 39h27v-3H9v3zM12 36v-4h21v4H12zM14 29.5v-13h17v13H14z' });
+    add('path', { d: 'M11 14V9h4v2h5V9h5v2h5V9h4v5l-3 2.5H14z' });
+    add('path', { d: 'M12 32h21M14 16.5h17', fill: 'none' });
+  } else if (type === 'n') {
+    add('path', { d: 'M22 10c10.5 1 16.5 8 16 29H15c0-9 10-6.5 8-21' });
+    add('path', { d: 'M24 18c.38 2.91-5.55 7.37-8 9-3 2-2.82 4.34-5 4-1.04-.94 1.41-3.04 0-3-1 0 .19 1.23-1 2-1 0-4 1-4-4 0-2 6-12 6-12s1.89-1.9 2-3.5c-.73-.99-.5-2-.5-3 1-1 3 2.5 3 2.5h2s.78-1.99 2.5-3c1 0 1 3 1 3' });
+    add('circle', { cx: '15.2', cy: '15.2', r: '1.1', fill: stroke, stroke: 'none' });
+  } else if (type === 'b') {
+    add('circle', { cx: '22.5', cy: '8', r: '2.5' });
+    add('path', { d: 'M17.5 26h10l3.5-8c0-5-5.5-8-8.5-8S14 13 14 18z' });
+    add('path', { d: 'M15 30h15l-2.5-4h-10z' });
+    add('path', { d: 'M9 36c3.4-1 10.1.4 13.5-2 3.4 2.4 10.1 1 13.5 2 0 0 1.6.5 3 2-.7 1-1.6 1-3 .5-3.4-1-10.1.5-13.5-1-3.4 1.5-10.1 0-13.5 1-1.4.5-2.3.5-3-.5 1.4-1.9 3-2 3-2z' });
+    add('path', { d: 'M20 15l5 5M20 20l5-5', fill: 'none' });
+  } else if (type === 'q') {
+    add('circle', { cx: '6', cy: '12', r: '2.2' });
+    add('circle', { cx: '14', cy: '9', r: '2.2' });
+    add('circle', { cx: '22.5', cy: '8', r: '2.2' });
+    add('circle', { cx: '31', cy: '9', r: '2.2' });
+    add('circle', { cx: '39', cy: '12', r: '2.2' });
+    add('path', { d: 'M9 26c8.5-1.5 21-1.5 27 0l2.5-12.5L31 25l-.3-14.1-5.2 13.6-3-14.5-3 14.5-5.2-13.6L14 25 6.5 13.5 9 26z' });
+    add('path', { d: 'M9 26c0 2 1.5 2 2.5 4 1 1.5 1 1 .5 3.5-1.5 1-1.5 2.5-1.5 2.5-1.5 1.5.5 2.5.5 2.5 6.5 1 16.5 1 23 0 0 0 1.5-1 0-2.5 0 0 .5-1.5-1-2.5-.5-2.5-.5-2 .5-3.5 1-2 2.5-2 2.5-4-8.5-1.5-18.5-1.5-27 0z' });
+  } else if (type === 'k') {
+    add('path', { d: 'M22.5 11.6V6M20 8h5', fill: 'none' });
+    add('path', { d: 'M22.5 25s4.5-7.5 3-10.5c0 0-1-2.5-3-2.5s-3 2.5-3 2.5c-1.5 3 3 10.5 3 10.5' });
+    add('path', { d: 'M12.5 37c5.5 3.5 14.5 3.5 20 0v-7s9-4.5 6-10.5c-4-6.5-13.5-3.5-16 4V27v-3.5c-2.5-7.5-12-10.5-16-4-3 6 6 10.5 6 10.5v7z' });
+    add('path', { d: 'M12.5 30c5.5-3 14.5-3 20 0M12.5 33.5c5.5-3 14.5-3 20 0', fill: 'none' });
+  }
+  svg.append(g);
+  return svg;
+}
+
+function askPromotion(color) {
+  return new Promise(resolve => {
+    const pieces = ['q', 'r', 'b', 'n'];
+    const labels = { q: 'Queen', r: 'Rook', b: 'Bishop', n: 'Knight' };
+    $('modalTitle').textContent = 'Promote Pawn';
+    $('modalDesc').textContent = 'Choose which piece to promote your pawn into.';
+    const grid = el('div', { className: 'chess-promo-grid' }, ...pieces.map(pr => {
+      const btn = el('button', {
+        type: 'button',
+        className: 'chess-promo-btn',
+        onclick: () => { $('modalRoot').hidden = true; resolve(pr); },
+      }, makePieceSvg(color === 'w' ? pr.toUpperCase() : pr), el('span', { textContent: labels[pr] }));
+      return btn;
+    }));
+    $('modalExtra').replaceChildren(grid);
+    $('modalOk').hidden = true;
+    $('modalCancel').onclick = () => { $('modalOk').hidden = false; $('modalRoot').hidden = true; resolve(null); };
+    $('modalRoot').hidden = false;
+  }).finally(() => { $('modalOk').hidden = false; });
+}
+
+function renderChessShareChannels() {
+  const sel = $('chessShareChannel');
+  const opts = [];
+  for (const g of state.guilds || []) {
+    for (const c of g.text || []) opts.push({ id: `${g.id}:${c.id}`, name: `${g.name} #${c.name}` });
+  }
+  const key = opts.map(o => o.id + ':' + o.name).join('|');
+  if (sel.dataset.key !== key) {
+    sel.dataset.key = key;
+    sel.replaceChildren(...(opts.length ? opts.map(o => new Option(o.name, o.id)) : [new Option('Connect bot to share', '')]));
+  }
+  $('chessShareBtn').disabled = !state.online || !sel.value || !chessGame;
+}
+
+function renderChessBoard() {
+  const g = chessGame;
+  const boardEl = $('chessBoard');
+  boardEl.className = 'chess-board theme-' + (g?.theme || $('chessTheme').value || 'slate');
+  if (!g) {
+    boardEl.replaceChildren();
+    return;
+  }
+  const flip = Boolean(g.flip);
+  const last = g.history?.[g.history.length - 1] || null;
+  const targets = chessSelected >= 0 ? (g.legalMoves || []).filter(m => m.from === chessSelected) : [];
+  const targetMap = new Map(targets.map(m => [m.to, m]));
+
+  const nodes = [];
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const rank = flip ? r : (7 - r);
+      const file = flip ? (7 - c) : c;
+      const sq = rank * 8 + file;
+      const isLight = ((rank + file) % 2) === 1;
+      const p = g.board[sq];
+      let cls = 'chess-sq' + (isLight ? '' : ' dark');
+      if (last && (last.from === sq || last.to === sq)) cls += ' last';
+      if (sq === chessSelected) cls += ' selected';
+      if (chessHint && (sq === chessHint.from || sq === chessHint.to)) cls += ' hint';
+      if (g.inCheck && sq === g.checkSquare) cls += ' check';
+      if (targetMap.has(sq)) cls += p ? ' capture' : ' target';
+
+      const btn = el('button', {
+        type: 'button',
+        className: cls,
+        ariaLabel: CHESS_FILES[file] + (rank + 1),
+        onclick: () => handleSquareClick(sq),
+      });
+      if (c === 0) btn.append(el('span', { className: 'chess-coord rank', textContent: String(rank + 1) }));
+      if (r === 7) btn.append(el('span', { className: 'chess-coord file', textContent: CHESS_FILES[file] }));
+      if (p) btn.append(makePieceSvg(p));
+      nodes.push(btn);
+    }
+  }
+  boardEl.replaceChildren(...nodes);
+
+  // Player bars & captured pieces
+  const mat = g.material || {};
+  const diff = mat.diff || 0;
+  const wLabel = g.whiteName + (diff > 0 ? ` (+${diff})` : '');
+  const bLabel = g.blackName + (diff < 0 ? ` (+${Math.abs(diff)})` : '');
+  $('chessTopPlayer').textContent = flip ? wLabel : bLabel;
+  $('chessTopCaps').textContent = flip ? (mat.whiteCaptured || '') : (mat.blackCaptured || '');
+  $('chessBottomPlayer').textContent = flip ? bLabel : wLabel;
+  $('chessBottomCaps').textContent = flip ? (mat.blackCaptured || '') : (mat.whiteCaptured || '');
+
+  // Status
+  if (g.status === 'active') {
+    const turnName = g.turn === 'w' ? g.whiteName : g.blackName;
+    $('chessStatusTitle').textContent = `${turnName} to move` + (g.inCheck ? ' · CHECK!' : '');
+  } else {
+    $('chessStatusTitle').textContent = g.resultText || 'Game over';
+  }
+  $('chessCommentary').textContent = g.commentary || '';
+  $('chessOpeningLine').textContent = [
+    g.mode === 'chess960' ? 'Chess960' : 'Standard',
+    g.opening ? `Opening: ${g.opening}` : null,
+    `Move ${g.fullmove}`,
+  ].filter(Boolean).join(' · ');
+
+  // Moves list
+  const movesEl = $('chessMoves');
+  if (!g.history?.length) {
+    movesEl.replaceChildren(el('span', { className: 'sub', textContent: 'No moves yet.' }));
+  } else {
+    const rows = [];
+    for (let i = 0; i < g.history.length; i += 2) {
+      rows.push(el('div', { className: 'chess-move-row' },
+        el('span', { className: 'cmd-meta', textContent: `${Math.floor(i / 2) + 1}.` }),
+        el('span', { textContent: g.history[i].san }),
+        el('span', { textContent: g.history[i + 1]?.san || '' })
+      ));
+    }
+    movesEl.replaceChildren(...rows);
+    movesEl.scrollTop = movesEl.scrollHeight;
+  }
+
+  $('chessUndoBtn').disabled = !g.history?.length;
+  $('chessHintBtn').disabled = g.status !== 'active';
+  $('chessResignBtn').disabled = g.status !== 'active';
+  $('chessPngLink').hidden = false;
+  $('chessPngLink').href = `/api/chess/board.png?id=${encodeURIComponent(g.id)}&theme=${encodeURIComponent(g.theme)}&flip=${g.flip ? '1' : '0'}&t=${Date.now()}`;
+  $('chessPngLink').download = `chess-${g.id}.png`;
+  renderChessShareChannels();
+}
+
+async function handleSquareClick(sq) {
+  if (!chessGame || chessBusy || chessGame.status !== 'active') return;
+  const g = chessGame;
+  const targets = chessSelected >= 0 ? (g.legalMoves || []).filter(m => m.from === chessSelected && m.to === sq) : [];
+
+  if (targets.length) {
+    let promo = '';
+    if (targets.some(t => t.promo)) {
+      promo = await askPromotion(g.turn);
+      if (!promo) return;
+    }
+    chessBusy = true;
+    chessHint = null;
+    try {
+      const data = await api('/api/chess/web/move', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: g.id, from: chessSelected, to: sq, promo: promo || undefined }),
+      });
+      chessGame = data.game;
+      chessSelected = -1;
+      renderChessBoard();
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      chessBusy = false;
+    }
+    return;
+  }
+
+  // Select a piece belonging to side to move
+  const hasMoves = (g.legalMoves || []).some(m => m.from === sq);
+  chessSelected = hasMoves ? (chessSelected === sq ? -1 : sq) : -1;
+  renderChessBoard();
+}
+
+async function startNewWebChess() {
+  const modeVal = $('chessMode').value;
+  try {
+    const data = await api('/api/chess/web/new', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: modeVal === 'chess960' ? 'chess960' : 'standard',
+        passAndPlay: modeVal === 'pass',
+        difficulty: $('chessLevel').value,
+        color: $('chessColor').value,
+        theme: $('chessTheme').value,
+      }),
+    });
+    chessGame = data.game;
+    chessSelected = -1;
+    chessHint = null;
+    renderChessBoard();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function ensureWebChess() {
+  if (!chessGame) startNewWebChess();
+  else renderChessBoard();
+}
+
+async function loadDiscordChess() {
+  try {
+    const data = await api('/api/chess/state');
+    const gamesEl = $('discordChessGames');
+    const games = data.games || [];
+    if (!games.length) {
+      gamesEl.replaceChildren(el('p', { className: 'empty', textContent: 'No Discord chess games yet. Run /chess in your server to start one!' }));
+    } else {
+      gamesEl.replaceChildren(el('div', { className: 'chess-games-grid' }, ...games.map(g => {
+        const img = el('img', { src: `/api/chess/board.png?id=${encodeURIComponent(g.id)}&t=${g.updatedAt}`, alt: `${g.whiteName} vs ${g.blackName}`, loading: 'lazy' });
+        return el('div', { className: 'chess-game-card' },
+          img,
+          el('div', {},
+            el('p', { className: 'sticker-card-name', textContent: `${g.whiteName} vs ${g.blackName}` }),
+            el('div', { className: 'sticker-card-meta', textContent: `${g.status === 'active' ? `Move ${g.fullmove} · ${g.turn === 'w' ? 'White' : 'Black'}` : g.resultText}${g.guildName ? ' · ' + g.guildName : ''}` })
+          ),
+          el('div', { className: 'btn-row', style: 'margin-top:auto;' },
+            el('a', { className: 'btn secondary sm', href: `/api/chess/board.png?id=${encodeURIComponent(g.id)}`, download: `chess-${g.id}.png`, textContent: 'PNG' }),
+            el('button', { type: 'button', className: 'btn secondary sm', textContent: 'PGN', onclick: () => copyText(g.pgn || g.fen || '') })
+          )
+        );
+      })));
+    }
+    const lbEl = $('chessLeaderboard');
+    const lb = data.leaderboard || [];
+    if (!lb.length) {
+      lbEl.replaceChildren(el('p', { className: 'empty', textContent: 'Finish a Discord /chess match to populate the leaderboard.' }));
+    } else {
+      lbEl.replaceChildren(...lb.map((p, idx) => el('div', { className: 'list-row' },
+        el('div', { className: 'list-main' },
+          el('p', { className: 'list-title', textContent: `#${idx + 1}  ${p.name}` }),
+          el('div', { className: 'list-meta', textContent: `${p.wins}W · ${p.draws}D · ${p.losses}L` })
+        )
+      )));
+    }
+  } catch {}
+}
+
+$('chessNewTop').onclick = startNewWebChess;
+$('chessMode').onchange = startNewWebChess;
+$('chessLevel').onchange = startNewWebChess;
+$('chessColor').onchange = startNewWebChess;
+$('chessTheme').onchange = async () => {
+  if (!chessGame) { renderChessBoard(); return; }
+  try {
+    const data = await api('/api/chess/web/theme', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: chessGame.id, theme: $('chessTheme').value }) });
+    chessGame = data.game;
+    renderChessBoard();
+  } catch (e) { toast(e.message, true); }
+};
+$('chessFlipBtn').onclick = async () => {
+  if (!chessGame) return;
+  const data = await api('/api/chess/web/flip', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: chessGame.id }) });
+  chessGame = data.game;
+  renderChessBoard();
+};
+$('chessUndoBtn').onclick = async () => {
+  if (!chessGame) return;
+  const data = await api('/api/chess/web/undo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: chessGame.id }) });
+  chessGame = data.game;
+  chessSelected = -1;
+  chessHint = null;
+  renderChessBoard();
+};
+$('chessHintBtn').onclick = async () => {
+  if (!chessGame) return;
+  try {
+    const data = await api('/api/chess/web/hint', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: chessGame.id }) });
+    chessHint = data.hint;
+    chessSelected = data.hint.from;
+    toast(`Suggested: ${data.hint.san}`);
+    renderChessBoard();
+  } catch (e) { toast(e.message, true); }
+};
+$('chessPgnBtn').onclick = () => { if (chessGame) copyText(chessGame.pgn || chessGame.fen || ''); };
+$('chessResignBtn').onclick = async () => {
+  if (!chessGame || chessGame.status !== 'active') return;
+  if (!(await askConfirm('Resign game?', 'End the current match?', 'Resign', true))) return;
+  const data = await api('/api/chess/web/resign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: chessGame.id }) });
+  chessGame = data.game;
+  chessSelected = -1;
+  renderChessBoard();
+};
+$('chessShareBtn').onclick = async () => {
+  if (!chessGame || !$('chessShareChannel').value) return;
+  const [guildId, channelId] = $('chessShareChannel').value.split(':');
+  try {
+    await api('/api/chess/web/share', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: chessGame.id, guildId, channelId }) });
+    toast('Chess snapshot posted to Discord!');
+  } catch (e) { toast(e.message, true); }
+};
+
+// Board Games Arcade
+const BG_TABS = [
+  ['connect4', 'Connect Four'],
+  ['checkers', 'Checkers'],
+  ['othello', 'Othello'],
+  ['tictactoe', 'Tic-Tac-Toe'],
+];
+let bgType = 'connect4';
+let bgGame = null;
+let bgCkSel = -1;
+let bgBusy = false;
+
+function buildBgPicker() {
+  $('bgPicker').replaceChildren(...BG_TABS.map(([id, label]) =>
+    el('button', {
+      type: 'button',
+      className: 'seg-btn' + (bgType === id ? ' active' : ''),
+      textContent: label,
+      onclick: () => { bgType = id; buildBgPicker(); startNewWebBoardGame(); },
+    })
+  ));
+}
+
+function renderBgShareChannels() {
+  const sel = $('bgShareChannel');
+  const opts = [];
+  for (const g of state.guilds || []) {
+    for (const c of g.text || []) opts.push({ id: `${g.id}:${c.id}`, name: `${g.name} #${c.name}` });
+  }
+  const key = opts.map(o => o.id + ':' + o.name).join('|');
+  if (sel.dataset.key !== key) {
+    sel.dataset.key = key;
+    sel.replaceChildren(...(opts.length ? opts.map(o => new Option(o.name, o.id)) : [new Option('Connect bot to share', '')]));
+  }
+  $('bgShareBtn').disabled = !state.online || !sel.value || !bgGame;
+}
+
+async function sendBgMove(payload) {
+  if (!bgGame || bgBusy || bgGame.status !== 'active') return;
+  bgBusy = true;
+  try {
+    const data = await api('/api/games/web/move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: bgGame.id, ...payload }),
+    });
+    bgGame = data.game;
+    bgCkSel = bgGame.type === 'checkers' && bgGame.mustJumpFrom >= 0 ? bgGame.mustJumpFrom : -1;
+    renderBgBoard();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    bgBusy = false;
+  }
+}
+
+function renderBgBoard() {
+  const g = bgGame;
+  const host = $('bgBoardHost');
+  if (!g) { host.replaceChildren(); return; }
+
+  if (g.type === 'connect4') {
+    const winSet = new Set((g.winLine || []).map(([r, c]) => `${r}:${c}`));
+    const cells = [];
+    for (let r = 5; r >= 0; r--) {
+      for (let c = 0; c < 7; c++) {
+        const v = g.board[r * 7 + c];
+        let cls = 'c4-cell' + (v === 1 ? ' p1' : v === 2 ? ' p2' : '');
+        if (winSet.has(`${r}:${c}`)) cls += ' win';
+        else if (g.lastMove && g.lastMove.r === r && g.lastMove.c === c) cls += ' last';
+        cells.push(el('button', { type: 'button', className: cls, ariaLabel: `Column ${c + 1}`, onclick: () => sendBgMove({ col: c }) }));
+      }
+    }
+    host.replaceChildren(el('div', { className: 'c4-board', style: 'width:100%;' }, ...cells));
+  } else if (g.type === 'checkers') {
+    const targets = bgCkSel >= 0 ? new Set((g.legalMoves || []).filter(m => m.from === bgCkSel).map(m => m.to)) : new Set();
+    const cells = [];
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const rank = 7 - r;
+        const sq = rank * 8 + c;
+        const isDark = (rank + c) % 2 === 0;
+        const v = g.board[sq];
+        let cls = 'ck-sq' + (isDark ? ' dark' : '');
+        if (g.lastMove && (g.lastMove.from === sq || g.lastMove.to === sq)) cls += ' last';
+        if (sq === bgCkSel || sq === g.mustJumpFrom) cls += ' selected';
+        if (targets.has(sq)) cls += ' target';
+        const btn = el('button', {
+          type: 'button',
+          className: cls,
+          ariaLabel: CHESS_FILES[c] + (rank + 1),
+          onclick: () => {
+            if (g.status !== 'active') return;
+            if (targets.has(sq) && bgCkSel >= 0) {
+              sendBgMove({ from: bgCkSel, to: sq });
+            } else if ((g.legalMoves || []).some(m => m.from === sq)) {
+              bgCkSel = bgCkSel === sq ? -1 : sq;
+              renderBgBoard();
+            } else {
+              bgCkSel = -1;
+              renderBgBoard();
+            }
+          },
+        });
+        if (v) {
+          const isP1 = v === 1 || v === 3;
+          const isKing = v === 3 || v === 4;
+          btn.append(el('div', { className: 'ck-disc ' + (isP1 ? 'p1' : 'p2') + (isKing ? ' king' : '') }));
+        }
+        cells.push(btn);
+      }
+    }
+    host.replaceChildren(el('div', { className: 'ck-board' }, ...cells));
+  } else if (g.type === 'othello') {
+    const legalMap = new Map((g.legalMoves || []).map(m => [m.sq, m.flips]));
+    const flipSet = new Set(g.flipped || []);
+    const cells = [];
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const rank = 7 - r;
+        const sq = rank * 8 + c;
+        const v = g.board[sq];
+        const btn = el('button', {
+          type: 'button',
+          className: 'ot-sq' + ((rank + c) % 2 === 0 ? ' alt' : ''),
+          ariaLabel: CHESS_FILES[c] + (rank + 1),
+          title: legalMap.has(sq) ? `Flips ${legalMap.get(sq)} disc(s)` : '',
+          onclick: () => { if (legalMap.has(sq)) sendBgMove({ sq }); },
+        });
+        if (v) {
+          btn.append(el('div', { className: 'ot-disc ' + (v === 1 ? 'p1' : 'p2') + (sq === g.lastMove ? ' last' : flipSet.has(sq) ? ' flipped' : '') }));
+        } else if (legalMap.has(sq)) {
+          btn.append(el('div', { className: 'ot-hint' + (g.turn === 1 ? ' b' : ''), textContent: String(legalMap.get(sq)) }));
+        }
+        cells.push(btn);
+      }
+    }
+    host.replaceChildren(el('div', { className: 'ot-board' }, ...cells));
+  } else {
+    const cells = [];
+    for (let i = 0; i < 9; i++) {
+      const v = g.board[i];
+      const isWin = g.winLine?.includes(i);
+      cells.push(el('button', {
+        type: 'button',
+        className: 'ttt-cell' + (v === 1 ? ' p1' : v === 2 ? ' p2' : '') + (isWin ? ' win' : ''),
+        disabled: v !== 0 || g.status !== 'active',
+        textContent: v === 1 ? 'X' : v === 2 ? 'O' : '',
+        onclick: () => sendBgMove({ index: i }),
+      }));
+    }
+    host.replaceChildren(el('div', { className: 'ttt-board', style: 'width:100%;' }, ...cells));
+  }
+
+  if (g.status === 'active') {
+    $('bgStatusTitle').textContent = `${g.turn === 1 ? g.p1Name : g.p2Name}'s turn`;
+  } else {
+    $('bgStatusTitle').textContent = g.resultText || 'Game over';
+  }
+  $('bgCommentary').textContent = g.commentary || '';
+  const metaParts = [`${g.p1Name} vs ${g.p2Name}`];
+  if (g.type === 'othello' && g.counts) metaParts.push(`Black ${g.counts.b} · White ${g.counts.w}`);
+  if (g.aiSide) metaParts.push(`AI: ${g.aiLevel}`);
+  $('bgMetaLine').textContent = metaParts.join(' · ');
+  $('bgResignBtn').disabled = g.status !== 'active';
+  $('bgPngLink').hidden = false;
+  $('bgPngLink').href = `/api/games/board.png?id=${encodeURIComponent(g.id)}&t=${Date.now()}`;
+  $('bgPngLink').download = `${g.type}-${g.id}.png`;
+  renderBgShareChannels();
+}
+
+async function startNewWebBoardGame() {
+  try {
+    const data = await api('/api/games/web/new', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: bgType,
+        difficulty: $('bgLevel').value,
+        passAndPlay: $('bgOpponent').value === 'pass',
+      }),
+    });
+    bgGame = data.game;
+    bgCkSel = -1;
+    renderBgBoard();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function ensureWebBoardGame() {
+  if (!bgGame) startNewWebBoardGame();
+  else renderBgBoard();
+}
+
+async function loadDiscordArcade() {
+  try {
+    const data = await api('/api/games/state');
+    const gamesEl = $('discordArcadeGames');
+    const games = data.games || [];
+    if (!games.length) {
+      gamesEl.replaceChildren(el('p', { className: 'empty', textContent: 'No Discord board games yet. Try /connect4, /checkers, /othello, or /tictactoe!' }));
+    } else {
+      gamesEl.replaceChildren(el('div', { className: 'chess-games-grid' }, ...games.map(g => {
+        const img = el('img', { src: `/api/games/board.png?id=${encodeURIComponent(g.id)}&t=${g.updatedAt}`, alt: g.label, loading: 'lazy' });
+        return el('div', { className: 'chess-game-card' },
+          img,
+          el('div', {},
+            el('p', { className: 'sticker-card-name', textContent: `${g.label} · ${g.p1Name} vs ${g.p2Name}` }),
+            el('div', { className: 'sticker-card-meta', textContent: `${g.status === 'active' ? `Turn: ${g.turn === 1 ? g.p1Name : g.p2Name}` : g.resultText}${g.guildName ? ' · ' + g.guildName : ''}` })
+          ),
+          el('div', { className: 'btn-row', style: 'margin-top:auto;' },
+            el('a', { className: 'btn secondary sm', href: `/api/games/board.png?id=${encodeURIComponent(g.id)}`, download: `${g.type}-${g.id}.png`, textContent: 'PNG' })
+          )
+        );
+      })));
+    }
+    const lbEl = $('arcadeLeaderboard');
+    const lb = data.leaderboard || [];
+    if (!lb.length) {
+      lbEl.replaceChildren(el('p', { className: 'empty', textContent: 'Finish a Discord board game to populate the leaderboard.' }));
+    } else {
+      lbEl.replaceChildren(...lb.map((p, idx) => el('div', { className: 'list-row' },
+        el('div', { className: 'list-main' },
+          el('p', { className: 'list-title', textContent: `#${idx + 1}  ${p.name}` }),
+          el('div', { className: 'list-meta', textContent: `${p.wins}W · ${p.draws}D · ${p.losses}L` })
+        )
+      )));
+    }
+  } catch {}
+}
+
+buildBgPicker();
+$('bgNewTop').onclick = startNewWebBoardGame;
+$('bgRestartBtn').onclick = startNewWebBoardGame;
+$('bgOpponent').onchange = startNewWebBoardGame;
+$('bgLevel').onchange = startNewWebBoardGame;
+$('bgResignBtn').onclick = async () => {
+  if (!bgGame || bgGame.status !== 'active') return;
+  if (!(await askConfirm('Resign match?', 'End the current game?', 'Resign', true))) return;
+  const data = await api('/api/games/web/resign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: bgGame.id }) });
+  bgGame = data.game;
+  renderBgBoard();
+};
+$('bgShareBtn').onclick = async () => {
+  if (!bgGame || !$('bgShareChannel').value) return;
+  const [guildId, channelId] = $('bgShareChannel').value.split(':');
+  try {
+    await api('/api/games/web/share', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: bgGame.id, guildId, channelId }) });
+    toast('Game snapshot posted to Discord!');
+  } catch (e) { toast(e.message, true); }
 };
 
 async function init() {

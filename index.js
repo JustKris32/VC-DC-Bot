@@ -11,6 +11,8 @@ const {
   joinVoiceChannel, getVoiceConnection, entersState, VoiceConnectionStatus,
 } = require('@discordjs/voice');
 const fun = require('./fun');
+const chess = require('./chess');
+const boardgames = require('./boardgames');
 
 // On Railway, an attached volume keeps the saved config across redeploys
 const FILE = path.join(process.env.RAILWAY_VOLUME_MOUNT_PATH || __dirname, 'config.json');
@@ -42,6 +44,14 @@ config.away ||= {};
 config.reminders ||= [];
 config.inbox ||= [];
 config.savedStickers = Array.isArray(config.savedStickers) ? config.savedStickers : [];
+config.chessGames = Array.isArray(config.chessGames) ? config.chessGames : [];
+config.chessStats = config.chessStats && typeof config.chessStats === 'object' ? config.chessStats : {};
+chess.loadGames(config);
+const webChessGames = new Map(); // id -> ChessGame (dashboard sandbox games)
+config.boardGames = Array.isArray(config.boardGames) ? config.boardGames : [];
+config.arcadeStats = config.arcadeStats && typeof config.arcadeStats === 'object' ? config.arcadeStats : {};
+boardgames.loadGames(config);
+const webBoardGames = new Map(); // id -> board game state (dashboard sandbox)
 
 const settings = id => (config.guilds[id] ||= {});
 for (const g of Object.values(config.guilds)) {
@@ -162,6 +172,8 @@ const commands = [
     .addChannelOption(o => o.setName('channel').setDescription('Only in this channel').addChannelTypes(ChannelType.GuildText)),
   ...fun.commands,
   ...fun.contextCommands,
+  chess.chessCommand,
+  ...boardgames.boardCommands,
 ].map(c => c.toJSON());
 
 const busy = new Set();
@@ -378,12 +390,33 @@ client.on(Events.MessageDelete, message => {
 });
 
 client.on(Events.InteractionCreate, async i => {
+  if ((i.isButton() || i.isStringSelectMenu() || i.isModalSubmit()) && String(i.customId || '').startsWith('chess:')) {
+    return chess.handleComponent(i, { config, save }).catch(err => {
+      log(`Chess interaction failed: ${err.message}`, 'error');
+    });
+  }
+  if ((i.isButton() || i.isStringSelectMenu()) && String(i.customId || '').startsWith('bg:')) {
+    return boardgames.handleComponent(i, { config, save }).catch(err => {
+      log(`Board game interaction failed: ${err.message}`, 'error');
+    });
+  }
   if (i.isMessageContextMenuCommand() && i.inGuild()) {
     return fun.handleContext(i, { config, save, trackCommand }).catch(err => {
       log(`Context command ${i.commandName} failed: ${err.message}`, 'error');
     });
   }
   if (!i.isChatInputCommand() || !i.inGuild()) return;
+
+  if (i.commandName === 'chess') {
+    return chess.handleSlash(i, { config, save, trackCommand }).catch(err => {
+      log(`Command /chess failed: ${err.message}`, 'error');
+    });
+  }
+  if (boardgames.commandNames.has(i.commandName)) {
+    return boardgames.handleSlash(i, { config, save, trackCommand }).catch(err => {
+      log(`Command /${i.commandName} failed: ${err.message}`, 'error');
+    });
+  }
 
   if (fun.names.has(i.commandName)) {
     return fun.handle(i, { config, save, snipes, lastStickers, trackCommand }).catch(err => {
@@ -974,6 +1007,85 @@ async function handle(req, res) {
       saved: (config.savedStickers || []).some(s => s.id === info.id),
     });
   }
+  if (req.method === 'GET' && p === '/api/chess/state') {
+    const games = [...chess.activeGames.values()]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 20)
+      .map(g => ({
+        id: g.id,
+        mode: g.mode,
+        theme: g.theme,
+        status: g.status,
+        resultText: g.resultText,
+        whiteName: g.whiteName,
+        blackName: g.blackName,
+        turn: g.turn,
+        fullmove: g.fullmove,
+        opening: g.detectOpening(),
+        inCheck: g.isInCheck(),
+        aiLevel: g.aiLevel,
+        aiColor: g.aiColor,
+        updatedAt: g.updatedAt,
+        guildName: client.guilds.cache.get(g.guildId)?.name || '',
+        pgn: g.pgn(),
+        fen: g.fen(),
+      }));
+    const leaderboard = Object.entries(config.chessStats || {})
+      .map(([id, s]) => ({ id, name: s.name || 'Player', wins: s.wins || 0, losses: s.losses || 0, draws: s.draws || 0 }))
+      .sort((a, b) => (b.wins - a.wins) || (b.draws - a.draws) || (a.losses - b.losses))
+      .slice(0, 20);
+    return send(res, 200, { games, leaderboard, themes: Object.entries(chess.THEMES).map(([key, v]) => ({ key, label: v.label })) });
+  }
+  if (req.method === 'GET' && p === '/api/games/state') {
+    const games = [...boardgames.activeBoardGames.values()]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 24)
+      .map(g => ({
+        id: g.id,
+        type: g.type,
+        label: boardgames.GAME_META[g.type]?.label || g.type,
+        p1Name: g.p1Name,
+        p2Name: g.p2Name,
+        turn: g.turn,
+        status: g.status,
+        resultText: g.resultText,
+        guildName: client.guilds.cache.get(g.guildId)?.name || '',
+        updatedAt: g.updatedAt,
+      }));
+    const leaderboard = Object.entries(config.arcadeStats || {})
+      .map(([id, s]) => ({ id, name: s.name || 'Player', wins: s.wins || 0, losses: s.losses || 0, draws: s.draws || 0 }))
+      .sort((a, b) => (b.wins - a.wins) || (b.draws - a.draws) || (a.losses - b.losses))
+      .slice(0, 20);
+    return send(res, 200, { games, leaderboard });
+  }
+  if (req.method === 'GET' && p === '/api/games/board.png') {
+    const id = String(url.searchParams.get('id') || '').trim();
+    const g = boardgames.activeBoardGames.get(id) || webBoardGames.get(id);
+    if (!g) return send(res, 404, { error: 'Game not found.' });
+    const png = boardgames.renderGamePng(g);
+    res.writeHead(200, {
+      'Content-Type': 'image/png',
+      'Content-Disposition': `inline; filename="${g.type}-${g.id}.png"`,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    return res.end(png);
+  }
+  if (req.method === 'GET' && p === '/api/chess/board.png') {
+    const id = String(url.searchParams.get('id') || '').trim();
+    const g = chess.activeGames.get(id) || webChessGames.get(id);
+    if (!g) return send(res, 404, { error: 'Chess game not found.' });
+    const theme = url.searchParams.get('theme') || g.theme;
+    const flip = url.searchParams.get('flip') === '1' ? true : (url.searchParams.get('flip') === '0' ? false : g.flip);
+    const png = chess.renderBoardPng(g, { theme, flip });
+    res.writeHead(200, {
+      'Content-Type': 'image/png',
+      'Content-Disposition': `inline; filename="chess-${g.id}.png"`,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    return res.end(png);
+  }
   if (req.method === 'GET' && p === '/api/messages') {
     const guild = client.guilds.cache.get(url.searchParams.get('guildId'));
     const channel = chatChannel(guild, url.searchParams.get('channelId'));
@@ -1037,6 +1149,161 @@ async function handle(req, res) {
     config.reminders = (config.reminders || []).filter(r => r.id !== id);
     save();
     return send(res, 200, status());
+  }
+
+  if (p.startsWith('/api/chess/web/')) {
+    const action = p.slice('/api/chess/web/'.length);
+    if (action === 'new') {
+      const mode = body.mode === 'chess960' ? 'chess960' : 'standard';
+      const difficulty = ['easy', 'medium', 'hard'].includes(body.difficulty) ? body.difficulty : 'medium';
+      const colorOpt = ['w', 'b', 'random'].includes(body.color) ? body.color : 'w';
+      const theme = chess.THEMES[body.theme] ? body.theme : 'slate';
+      const vsSelf = body.mode === 'pass' || Boolean(body.passAndPlay);
+      const userPlaysWhite = colorOpt === 'random' ? Math.random() < 0.5 : colorOpt === 'w';
+
+      const g = new chess.ChessGame();
+      g.reset(mode);
+      g.theme = theme;
+      g.aiLevel = difficulty;
+      if (vsSelf) {
+        g.aiColor = null;
+        g.whiteName = 'White';
+        g.blackName = 'Black';
+        g.flip = false;
+      } else {
+        const botLabel = difficulty === 'hard' ? 'Bot AI (GM)' : difficulty === 'easy' ? 'Bot AI (Chill)' : 'Bot AI (Club)';
+        g.aiColor = userPlaysWhite ? 'b' : 'w';
+        g.whiteName = userPlaysWhite ? 'You' : botLabel;
+        g.blackName = userPlaysWhite ? botLabel : 'You';
+        g.flip = !userPlaysWhite;
+        if (g.aiColor === 'w') {
+          const aiMove = chess.pickAiMove(g, g.aiLevel);
+          if (aiMove) g.move(aiMove);
+        }
+      }
+      webChessGames.set(g.id, g);
+      if (webChessGames.size > 50) webChessGames.delete(webChessGames.keys().next().value);
+      return send(res, 200, { game: g.clientState() });
+    }
+
+    const g = webChessGames.get(String(body.id || ''));
+    if (!g) return send(res, 404, { error: 'Game session not found. Start a new game.' });
+
+    if (action === 'move') {
+      const mvInput = (typeof body.from === 'number' && typeof body.to === 'number')
+        ? { from: body.from, to: body.to, promo: body.promo || undefined }
+        : String(body.move || '').trim();
+      const resMove = g.move(mvInput);
+      if (resMove.error) return send(res, 400, { error: resMove.error });
+      if (g.status === 'active' && g.aiColor && g.turn === g.aiColor) {
+        const aiMove = chess.pickAiMove(g, g.aiLevel);
+        if (aiMove) g.move(aiMove);
+      }
+      return send(res, 200, { game: g.clientState() });
+    }
+    if (action === 'undo') {
+      const plies = g.aiColor ? (g.turn === (g.aiColor === 'w' ? 'b' : 'w') ? 2 : 1) : 1;
+      g.undo(plies);
+      return send(res, 200, { game: g.clientState() });
+    }
+    if (action === 'hint') {
+      if (g.status !== 'active') return send(res, 400, { error: 'Game is already over.' });
+      const best = chess.pickAiMove(g, 'hard');
+      if (!best) return send(res, 400, { error: 'No legal moves available.' });
+      return send(res, 200, { hint: { from: best.from, to: best.to, promo: best.promo || '', san: g.formatSan(best), uci: chess.sqName(best.from) + chess.sqName(best.to) + (best.promo || '') } });
+    }
+    if (action === 'flip') {
+      g.flip = !g.flip;
+      return send(res, 200, { game: g.clientState() });
+    }
+    if (action === 'theme') {
+      if (chess.THEMES[body.theme]) g.theme = body.theme;
+      return send(res, 200, { game: g.clientState() });
+    }
+    if (action === 'resign') {
+      if (g.status === 'active') {
+        const loserColor = g.aiColor ? (g.aiColor === 'w' ? 'b' : 'w') : g.turn;
+        g.status = 'resigned';
+        g.winner = loserColor === 'w' ? 'b' : 'w';
+        g.resultText = `${g.winner === 'w' ? g.whiteName : g.blackName} wins — ${loserColor === 'w' ? g.whiteName : g.blackName} resigned.`;
+        g.commentary = 'King tipped. Ready for a rematch!';
+      }
+      return send(res, 200, { game: g.clientState() });
+    }
+    if (action === 'share') {
+      const guild = client.guilds.cache.get(body.guildId);
+      const channel = guild?.channels.cache.get(body.channelId);
+      if (!guild || !canSend(guild, channel)) return send(res, 400, { error: 'Connect the bot and choose a writable channel first.' });
+      const png = chess.renderBoardPng(g, { theme: g.theme, flip: g.flip });
+      const file = new AttachmentBuilder(png, { name: `chess-${g.id}.png` });
+      const emb = new EmbedBuilder()
+        .setColor(0x5865f2)
+        .setTitle(`${g.mode === 'chess960' ? 'Chess960' : 'Chess'} Snapshot · ${g.whiteName} vs ${g.blackName}`)
+        .setDescription(`${g.status === 'active' ? `Move ${g.fullmove} · ${g.turn === 'w' ? 'White' : 'Black'} to move` : g.resultText}\n${g.commentary || ''}`)
+        .setImage(`attachment://chess-${g.id}.png`);
+      await post(guild, channel.id, { embeds: [emb], files: [file], allowedMentions: { parse: [] } });
+      recordHistory(guild.id, channel.name, `[Chess Snapshot] ${g.whiteName} vs ${g.blackName}`, 'chess');
+      return send(res, 200, { ok: true });
+    }
+    return send(res, 404, { error: 'Unknown chess action.' });
+  }
+
+  if (p.startsWith('/api/games/web/')) {
+    const action = p.slice('/api/games/web/'.length);
+    if (action === 'new') {
+      const type = boardgames.commandNames.has(body.type) ? body.type : 'connect4';
+      const difficulty = ['easy', 'medium', 'hard'].includes(body.difficulty) ? body.difficulty : 'medium';
+      const pass = Boolean(body.passAndPlay);
+      const g = boardgames.createGame(type, {
+        p1Id: 'p1',
+        p1Name: pass ? 'Player 1' : 'You',
+        p2Id: pass ? 'p2' : 'ai',
+        p2Name: pass ? 'Player 2' : (difficulty === 'hard' ? 'Bot AI (Hard)' : difficulty === 'easy' ? 'Bot AI (Easy)' : 'Bot AI (Club)'),
+        aiLevel: difficulty,
+      });
+      if (pass) g.aiSide = 0;
+      webBoardGames.set(g.id, g);
+      if (webBoardGames.size > 60) webBoardGames.delete(webBoardGames.keys().next().value);
+      return send(res, 200, { game: boardgames.clientState(g) });
+    }
+    const g = webBoardGames.get(String(body.id || ''));
+    if (!g) return send(res, 404, { error: 'Game session not found. Start a new game.' });
+    if (action === 'move') {
+      let resMove = { ok: true };
+      if (g.type === 'connect4') resMove = boardgames.c4Move(g, body.col);
+      else if (g.type === 'checkers') resMove = boardgames.ckMove(g, body.from, body.to);
+      else if (g.type === 'othello') resMove = boardgames.otMove(g, body.sq);
+      else resMove = boardgames.tttMove(g, body.index);
+      if (resMove.error) return send(res, 400, { error: resMove.error });
+      boardgames.applyAiTurnIfNeeded(g);
+      return send(res, 200, { game: boardgames.clientState(g) });
+    }
+    if (action === 'resign') {
+      if (g.status === 'active') {
+        const loser = g.aiSide ? (g.aiSide === 1 ? 2 : 1) : g.turn;
+        g.status = 'resigned';
+        g.winner = loser === 1 ? 2 : 1;
+        g.resultText = `${g.winner === 1 ? g.p1Name : g.p2Name} wins — ${loser === 1 ? g.p1Name : g.p2Name} resigned.`;
+        g.commentary = 'Good game!';
+      }
+      return send(res, 200, { game: boardgames.clientState(g) });
+    }
+    if (action === 'share') {
+      const guild = client.guilds.cache.get(body.guildId);
+      const channel = guild?.channels.cache.get(body.channelId);
+      if (!guild || !canSend(guild, channel)) return send(res, 400, { error: 'Connect the bot and choose a writable channel first.' });
+      const png = boardgames.renderGamePng(g);
+      const file = new AttachmentBuilder(png, { name: `${g.type}-${g.id}.png` });
+      const emb = new EmbedBuilder()
+        .setColor(boardgames.GAME_META[g.type]?.color || 0x5865f2)
+        .setTitle(`${boardgames.GAME_META[g.type]?.label || g.type} · ${g.p1Name} vs ${g.p2Name}`)
+        .setDescription(`${g.status === 'active' ? `Turn: ${g.turn === 1 ? g.p1Name : g.p2Name}` : g.resultText}\n${g.commentary || ''}`)
+        .setImage(`attachment://${g.type}-${g.id}.png`);
+      await post(guild, channel.id, { embeds: [emb], files: [file], allowedMentions: { parse: [] } });
+      recordHistory(guild.id, channel.name, `[Board Game] ${g.type} ${g.p1Name} vs ${g.p2Name}`, 'game');
+      return send(res, 200, { ok: true });
+    }
+    return send(res, 404, { error: 'Unknown game action.' });
   }
 
   if (p === '/api/stickers/save') {
