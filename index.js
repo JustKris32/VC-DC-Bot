@@ -1836,6 +1836,13 @@ async function handle(req, res) {
         } catch {
           payload = { embeds: [fun.toDiscordEmbed(result.embed)], allowedMentions: { parse: [] } };
         }
+      } else if (result.embed?.image) {
+        payload = await fun.buildImageEmbedPayload(result);
+        for (let retry = 0; retry < 2 && !payload; retry++) {
+          const nextRes = await fun.executeLocal(name, args, { actor: body.actor || 'Dashboard', config, save, client, guild, channelId: body.channelId, lastStickers });
+          if (nextRes.ok && nextRes.embed?.image) payload = await fun.buildImageEmbedPayload(nextRes);
+        }
+        payload ||= { embeds: [fun.toDiscordEmbed(result.embed)], allowedMentions: { parse: [] } };
       } else if (result.embed) {
         payload = { embeds: [fun.toDiscordEmbed(result.embed)], allowedMentions: { parse: [] } };
       } else {

@@ -1198,10 +1198,6 @@ async function fetchUniqueImage(name, config, save) {
           .filter(c => c?.id || c?._id)
           .map(c => `https://cataas.com/cat/${c.id || c._id}`);
       },
-      async () => {
-        const d = await getJson('https://some-random-api.com/animal/cat');
-        return isImageUrl(d?.image) ? [d.image] : [];
-      },
       async () => fetchRedditImages(['catpictures', 'cats'], 15),
     ].sort(() => Math.random() - 0.5);
 
@@ -1228,10 +1224,7 @@ async function fetchUniqueImage(name, config, save) {
         });
         return list;
       },
-      async () => {
-        const d = await getJson('https://some-random-api.com/animal/dog');
-        return isImageUrl(d?.image) ? [d.image] : [];
-      },
+      async () => fetchRedditImages(['dogpictures', 'dogs'], 15),
     ].sort(() => Math.random() - 0.5);
 
     for (const load of sources) {
@@ -1262,18 +1255,10 @@ async function fetchUniqueImage(name, config, save) {
       } catch {}
     }
   } else if (name === 'fox') {
-    // Combine full randomfox.ca catalog (1..123) + some-random-api + Reddit fox feeds
+    // Combine full randomfox.ca catalog (1..123) + Reddit fox feeds via meme-api
     const sources = [
       async () => Array.from({ length: 123 }, (_, idx) => `https://randomfox.ca/images/${idx + 1}.jpg`),
       async () => fetchRedditImages(['EverythingFoxes', 'foxes'], 15),
-      async () => {
-        const urls = [];
-        for (let i = 0; i < 3; i++) {
-          const d = await getJson('https://some-random-api.com/animal/fox');
-          if (isImageUrl(d?.image)) urls.push(d.image);
-        }
-        return urls;
-      },
     ].sort(() => Math.random() - 0.5);
 
     for (const load of sources) {
@@ -2249,6 +2234,52 @@ function toDiscordEmbed(e) {
   return emb;
 }
 
+function detectImageType(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return { ext: 'jpg', mime: 'image/jpeg' };
+  if (buf.readUInt32BE(0) === 0x89504e47 && buf.readUInt32BE(4) === 0x0d0a1a0a) return { ext: 'png', mime: 'image/png' };
+  const ascii6 = buf.subarray(0, 6).toString('ascii');
+  if (ascii6 === 'GIF87a' || ascii6 === 'GIF89a') return { ext: 'gif', mime: 'image/gif' };
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return { ext: 'webp', mime: 'image/webp' };
+  return null;
+}
+
+async function downloadImageAttachment(url, baseName = 'image') {
+  if (!isImageUrl(url)) return null;
+  try {
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'DiscordAFKBot/1.0 (https://discord.com)',
+        'Accept': 'image/*,*/*;q=0.8',
+      },
+      signal: AbortSignal.timeout(6500),
+    });
+    if (!res.ok) return null;
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    if (ct && !ct.startsWith('image/') && !ct.startsWith('application/octet-stream')) return null;
+    const maxBytes = 7.5 * 1024 * 1024;
+    const len = Number(res.headers.get('content-length') || 0);
+    if (len > maxBytes) return null;
+    const buffer = Buffer.from(await res.arrayBuffer());
+    if (buffer.length < 100 || buffer.length > maxBytes) return null;
+    const detected = detectImageType(buffer);
+    if (!detected) return null;
+    const filename = `${safeFilename(baseName || 'image')}.${detected.ext}`;
+    return { buffer, filename, contentType: detected.mime };
+  } catch {
+    return null;
+  }
+}
+
+async function buildImageEmbedPayload(result) {
+  if (!result?.embed?.image) return null;
+  const file = await downloadImageAttachment(result.embed.image, result.name || 'image');
+  if (!file) return null;
+  const emb = toDiscordEmbed({ ...result.embed, image: `attachment://${file.filename}` });
+  const attachment = new AttachmentBuilder(file.buffer, { name: file.filename });
+  return { content: '', embeds: [emb], files: [attachment], allowedMentions: { parse: [] } };
+}
+
 const cooldown = new Map();
 
 async function buildStickerReplyPayload(info, savedNote = false) {
@@ -2469,9 +2500,34 @@ async function handle(i, { config, save, snipes, lastStickers, trackCommand }) {
     return i.deleteReply().catch(() => {});
   }
 
-  const payload = result.embed
-    ? { content: '', embeds: [toDiscordEmbed(result.embed)], allowedMentions: { parse: [] } }
-    : { content: name === 'password' ? `||\`${result.text}\`||` : result.text, allowedMentions: { parse: [] } };
+  let payload;
+  if (result.embed?.image) {
+    // Download & attach directly to Discord's CDN so hotlink blocks or proxy failures never produce blank embeds
+    payload = await buildImageEmbedPayload(result);
+    if (!payload) {
+      for (let retry = 0; retry < 3 && !payload; retry++) {
+        const nextRes = await executeLocal(name, args, {
+          actor: i.user.displayName,
+          config,
+          save,
+          client: i.client,
+          guild: i.guild,
+          channelId: i.channelId,
+          lastStickers,
+        });
+        if (nextRes.ok && nextRes.embed?.image) {
+          payload = await buildImageEmbedPayload(nextRes);
+        }
+      }
+    }
+    if (!payload) {
+      payload = { content: '', embeds: [toDiscordEmbed(result.embed)], allowedMentions: { parse: [] } };
+    }
+  } else {
+    payload = result.embed
+      ? { content: '', embeds: [toDiscordEmbed(result.embed)], allowedMentions: { parse: [] } }
+      : { content: name === 'password' ? `||\`${result.text}\`||` : result.text, allowedMentions: { parse: [] } };
+  }
 
   const sent = await i.editReply(payload);
   if (result.reactions && sent?.react) {
@@ -2497,4 +2553,6 @@ module.exports = {
   fetchStickerPngBuffer,
   resolveSticker,
   getLoadingText,
+  downloadImageAttachment,
+  buildImageEmbedPayload,
 };
