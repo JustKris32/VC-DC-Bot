@@ -864,6 +864,73 @@
     margin-top: 6px;
     align-items: center;
   }
+  .expr-dropzone {
+    border: 1.5px dashed var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--input);
+    padding: 18px 16px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .expr-dropzone:hover, .expr-dropzone.dragover {
+    border-color: var(--accent);
+    background: rgba(88, 101, 242, 0.08);
+  }
+  .expr-dropzone strong {
+    display: block;
+    font-size: 13px;
+    color: var(--text);
+  }
+  .expr-dropzone span {
+    display: block;
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 4px;
+  }
+  .expr-preview-row {
+    display: grid;
+    grid-template-columns: 128px minmax(0, 1fr);
+    gap: 16px;
+    align-items: center;
+    margin-top: 14px;
+    padding: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--input);
+  }
+  .expr-preview-row .sticker-preview-box {
+    width: 128px;
+    height: 128px;
+    aspect-ratio: 1 / 1;
+  }
+  .expr-size-ok { color: #6ee7b7; }
+  .expr-size-bad { color: #fca5a5; }
+  .expr-type-tabs {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .expr-type-tabs button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 7px 14px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .expr-type-tabs button.active {
+    background: var(--accent);
+    color: #fff;
+  }
+  @media (max-width: 600px) {
+    .expr-preview-row { grid-template-columns: 1fr; justify-items: start; }
+  }
   .sticker-chat-actions a.chip-btn {
     display: inline-flex;
     align-items: center;
@@ -1454,8 +1521,76 @@
       <section data-page="stickers" hidden>
         <div class="page-head">
           <div>
-            <h1>Stickers & PNG Vault</h1>
-            <p>Inspect any Discord sticker by ID or server name, convert it to a static 512px PNG, save favorites to the vault, and repost them anytime.</p>
+            <h1>Stickers & Emojis</h1>
+            <p>Upload any image to automatically resize it for Discord emojis (128×128) or stickers (320×320), inspect stickers as PNGs, and manage your saved vault.</p>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+            <div>
+              <h2>Upload Custom Emoji or Sticker</h2>
+              <p class="sub">Automatically resizes PNG, JPG, WebP, or GIF files to Discord's exact dimensions and file-size limits right in your browser.</p>
+            </div>
+            <div class="expr-type-tabs" role="tablist" aria-label="Upload type">
+              <button type="button" id="exprTypeEmoji" class="active">Emoji · 128×128</button>
+              <button type="button" id="exprTypeSticker">Sticker · 320×320</button>
+            </div>
+          </div>
+
+          <div class="row-2" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); align-items: end;">
+            <label class="field" style="margin-top:0;">Target server
+              <select id="exprGuild"></select>
+            </label>
+            <label class="field" style="margin-top:0;">Name <span class="cmd-meta" id="exprNameHint">(2–32: a-z, 0-9, _)</span>
+              <input type="text" id="exprName" maxlength="32" placeholder="e.g. happy_cat">
+            </label>
+            <label class="field" style="margin-top:0;">Resize mode
+              <select id="exprFit">
+                <option value="contain">Fit whole image (transparent padding)</option>
+                <option value="cover">Fill &amp; center crop (square)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="row-2" id="exprStickerExtras" style="margin-top:10px;display:none;">
+            <label class="field" style="margin-top:0;">Related emoji / tag (required by Discord)
+              <input type="text" id="exprTags" maxlength="200" value="😀" placeholder="e.g. 😀 or cat">
+            </label>
+            <label class="field" style="margin-top:0;">Description (optional)
+              <input type="text" id="exprDesc" maxlength="100" placeholder="Short description">
+            </label>
+          </div>
+
+          <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;color:var(--muted);">
+            <label id="exprKeepGifWrap" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="exprKeepGif" checked> Keep GIF animation when under 256 KB
+            </label>
+            <label id="exprSaveVaultWrap" style="display:none;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="exprSaveVault" checked> Also save to Sticker Vault
+            </label>
+          </div>
+
+          <div class="expr-dropzone" id="exprDropzone" style="margin-top:12px;" tabindex="0" role="button" aria-label="Choose or drop an image file">
+            <strong>Click to choose an image or drag &amp; drop it here</strong>
+            <span id="exprDropHint">PNG, JPG, WebP, or GIF — auto-resized to 128×128 px (≤ 256 KB)</span>
+            <input type="file" id="exprFileInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+          </div>
+
+          <div class="expr-preview-row" id="exprPreviewRow" hidden>
+            <div class="sticker-preview-box">
+              <img id="exprPreviewImg" alt="Resized preview">
+            </div>
+            <div>
+              <p class="sticker-card-name" id="exprPreviewTitle">Ready to upload</p>
+              <div class="sticker-card-meta" id="exprPreviewMeta"></div>
+              <div class="btn-row" style="margin-top:10px;">
+                <button type="button" class="btn" id="exprUploadBtn">Upload Emoji to Discord</button>
+                <a class="btn secondary" id="exprDownloadBtn" download="emoji.png">Download Resized</a>
+                <button type="button" class="btn danger sm" id="exprClearBtn">Clear</button>
+              </div>
+              <p class="sub" id="exprStatusNote" style="margin-top:8px;"></p>
+            </div>
           </div>
         </div>
 
@@ -3301,13 +3436,20 @@ let lastLookedUpSticker = null;
 function renderStickerTargets() {
   const gs = state.guilds || [];
   const gSel = $('stickerGuild');
+  const eSel = $('exprGuild');
   const cSel = $('stickerChannel');
   const prevG = gSel.value;
+  const prevE = eSel ? eSel.value : '';
   const gKey = gs.map(g => g.id + ':' + g.name).join('|');
   if (gSel.dataset.key !== gKey) {
     gSel.dataset.key = gKey;
     gSel.replaceChildren(...(gs.length ? gs.map(g => new Option(g.name, g.id)) : [new Option('No server connected', '')]));
     if (gs.some(g => g.id === prevG)) gSel.value = prevG;
+  }
+  if (eSel && eSel.dataset.key !== gKey) {
+    eSel.dataset.key = gKey;
+    eSel.replaceChildren(...(gs.length ? gs.map(g => new Option(g.name, g.id)) : [new Option('No server connected', '')]));
+    if (gs.some(g => g.id === prevE)) eSel.value = prevE;
   }
   const guild = gs.find(g => g.id === gSel.value) || gs[0];
   const prevC = cSel.value;
@@ -3317,6 +3459,7 @@ function renderStickerTargets() {
     cSel.replaceChildren(...(guild?.text?.length ? guild.text.map(c => new Option('#' + c.name, c.id)) : [new Option('No channel available', '')]));
     if (guild?.text?.some(c => c.id === prevC)) cSel.value = prevC;
   }
+  if (typeof updateExprUploadState === 'function') updateExprUploadState();
 }
 
 function renderStickerLookupResult(data) {
@@ -3533,6 +3676,280 @@ $('stickerPick').onchange = () => {
   lookupSticker($('stickerPick').value);
 };
 $('stickerGuild').onchange = () => { renderStickerTargets(); renderStickersPage(state); };
+
+// Auto-resizing Emoji & Sticker Uploader
+let exprType = 'emoji'; // 'emoji' | 'sticker'
+let exprSourceFile = null;
+let exprPrepared = null; // { dataUrl, bytes, width, height, ext, maxBytes, keptGif, compressed }
+
+function sanitizeEmojiName(raw) {
+  return String(raw || '').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32);
+}
+
+function sanitizeStickerName(raw) {
+  return String(raw || '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 30);
+}
+
+function dataUrlByteSize(dataUrl) {
+  const idx = dataUrl.indexOf(',');
+  if (idx < 0) return 0;
+  const b64 = dataUrl.slice(idx + 1);
+  const pad = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - pad);
+}
+
+function formatKb(bytes) {
+  return (bytes / 1024).toFixed(1) + ' KB';
+}
+
+function updateExprUploadState() {
+  const hasGuild = Boolean(state.online && $('exprGuild').value);
+  const withinLimit = Boolean(exprPrepared && exprPrepared.bytes > 0 && exprPrepared.bytes <= exprPrepared.maxBytes);
+  $('exprUploadBtn').disabled = !hasGuild || !withinLimit;
+  $('exprUploadBtn').textContent = exprType === 'emoji' ? 'Upload Emoji to Discord' : 'Upload Sticker to Discord';
+  if (exprPrepared && !hasGuild) {
+    $('exprStatusNote').textContent = 'Bot is offline — you can still Download Resized right now, or connect the bot to upload directly to Discord.';
+  } else if (exprPrepared && !withinLimit) {
+    $('exprStatusNote').textContent = 'File is still over Discord’s limit. Try a simpler image or turn off "Keep GIF animation".';
+  } else if (exprPrepared) {
+    $('exprStatusNote').textContent = exprType === 'emoji'
+      ? 'Requires "Manage Expressions" permission in the selected server.'
+      : 'Requires "Manage Expressions" permission and an available sticker slot in the selected server.';
+  } else {
+    $('exprStatusNote').textContent = '';
+  }
+}
+
+function applyExprTypeUI() {
+  const isEmoji = exprType === 'emoji';
+  $('exprTypeEmoji').classList.toggle('active', isEmoji);
+  $('exprTypeSticker').classList.toggle('active', !isEmoji);
+  $('exprStickerExtras').style.display = isEmoji ? 'none' : 'grid';
+  $('exprKeepGifWrap').style.display = isEmoji ? 'inline-flex' : 'none';
+  $('exprSaveVaultWrap').style.display = isEmoji ? 'none' : 'inline-flex';
+  $('exprNameHint').textContent = isEmoji ? '(2–32: a-z, 0-9, _)' : '(2–30 characters)';
+  $('exprName').maxLength = isEmoji ? 32 : 30;
+  $('exprDropHint').textContent = isEmoji
+    ? 'PNG, JPG, WebP, or GIF — auto-resized to 128×128 px (≤ 256 KB)'
+    : 'PNG, JPG, WebP, or GIF — auto-resized to 320×320 px PNG (≤ 512 KB)';
+  if (exprSourceFile) {
+    $('exprName').value = isEmoji ? sanitizeEmojiName(exprSourceFile.name) : sanitizeStickerName(exprSourceFile.name);
+    processExprFile(exprSourceFile);
+  } else {
+    updateExprUploadState();
+  }
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadImageDimensions(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Could not decode image. Try a PNG, JPG, WebP, or GIF file.'));
+    img.src = url;
+  });
+}
+
+function drawResizedCanvas(img, size, fitMode) {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  const sw = img.naturalWidth || img.width;
+  const sh = img.naturalHeight || img.height;
+  if (fitMode === 'cover') {
+    const side = Math.min(sw, sh);
+    const sx = (sw - side) / 2;
+    const sy = (sh - side) / 2;
+    ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+  } else {
+    const scale = Math.min(size / sw, size / sh);
+    const dw = Math.max(1, Math.round(sw * scale));
+    const dh = Math.max(1, Math.round(sh * scale));
+    const dx = Math.floor((size - dw) / 2);
+    const dy = Math.floor((size - dh) / 2);
+    ctx.drawImage(img, 0, 0, sw, sh, dx, dy, dw, dh);
+  }
+  return canvas;
+}
+
+function compressCanvasPngToLimit(canvas, maxBytes) {
+  let url = canvas.toDataURL('image/png');
+  let bytes = dataUrlByteSize(url);
+  if (bytes <= maxBytes) return { url, bytes, compressed: false };
+
+  // Gently reduce RGB color levels (keeping alpha transparency) until under Discord's size cap
+  const baseCtx = canvas.getContext('2d');
+  const orig = baseCtx.getImageData(0, 0, canvas.width, canvas.height);
+  const workCanvas = document.createElement('canvas');
+  workCanvas.width = canvas.width;
+  workCanvas.height = canvas.height;
+  const workCtx = workCanvas.getContext('2d');
+
+  for (const levels of [64, 48, 32, 24, 16, 12, 8]) {
+    const step = 255 / (levels - 1);
+    const imgData = new ImageData(new Uint8ClampedArray(orig.data), orig.width, orig.height);
+    const d = imgData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] === 0) continue;
+      d[i] = Math.round(Math.round(d[i] / step) * step);
+      d[i + 1] = Math.round(Math.round(d[i + 1] / step) * step);
+      d[i + 2] = Math.round(Math.round(d[i + 2] / step) * step);
+    }
+    workCtx.putImageData(imgData, 0, 0);
+    url = workCanvas.toDataURL('image/png');
+    bytes = dataUrlByteSize(url);
+    if (bytes <= maxBytes) return { url, bytes, compressed: true };
+  }
+  return { url, bytes, compressed: true };
+}
+
+async function processExprFile(file) {
+  if (!file) return;
+  if (!file.type || !file.type.startsWith('image/')) {
+    toast('Pick an image file (PNG, JPG, WebP, or GIF).', true);
+    return;
+  }
+  exprSourceFile = file;
+  const isEmoji = exprType === 'emoji';
+  const targetSize = isEmoji ? 128 : 320;
+  const maxBytes = isEmoji ? 256 * 1024 : 512 * 1024;
+  const fitMode = $('exprFit').value === 'cover' ? 'cover' : 'contain';
+
+  if (!$('exprName').value.trim()) {
+    $('exprName').value = isEmoji ? sanitizeEmojiName(file.name) : sanitizeStickerName(file.name);
+  }
+
+  let objectUrl = '';
+  try {
+    objectUrl = URL.createObjectURL(file);
+    const img = await loadImageDimensions(objectUrl);
+    const origW = img.naturalWidth || img.width;
+    const origH = img.naturalHeight || img.height;
+
+    // Keep animated GIF emojis untouched when they already fit Discord's 256 KB limit
+    if (isEmoji && file.type === 'image/gif' && $('exprKeepGif').checked && file.size <= maxBytes) {
+      const gifUrl = await readFileAsDataUrl(file);
+      exprPrepared = { dataUrl: gifUrl, bytes: file.size, width: origW, height: origH, ext: 'gif', maxBytes, keptGif: true, compressed: false };
+    } else {
+      const canvas = drawResizedCanvas(img, targetSize, fitMode);
+      const { url, bytes, compressed } = compressCanvasPngToLimit(canvas, maxBytes);
+      exprPrepared = { dataUrl: url, bytes, width: targetSize, height: targetSize, ext: 'png', maxBytes, keptGif: false, compressed };
+    }
+
+    const ok = exprPrepared.bytes <= maxBytes;
+    $('exprPreviewRow').hidden = false;
+    $('exprPreviewImg').src = exprPrepared.dataUrl;
+    $('exprPreviewTitle').textContent = ok
+      ? `Ready to upload as ${isEmoji ? 'Emoji' : 'Sticker'}`
+      : 'Resized image is over Discord’s file-size limit';
+    const meta = $('exprPreviewMeta');
+    const sizeSpan = el('span', {
+      className: ok ? 'expr-size-ok' : 'expr-size-bad',
+      textContent: `${formatKb(exprPrepared.bytes)} / ${formatKb(maxBytes)} max`,
+    });
+    const extras = exprPrepared.keptGif
+      ? ' · GIF animation preserved'
+      : exprPrepared.compressed
+        ? ' · auto-compressed'
+        : '';
+    meta.replaceChildren(
+      document.createTextNode(`${origW}×${origH} → ${exprPrepared.width}×${exprPrepared.height} ${exprPrepared.ext.toUpperCase()} · `),
+      sizeSpan,
+      document.createTextNode(extras)
+    );
+    const dlBase = (isEmoji ? sanitizeEmojiName($('exprName').value || file.name) : sanitizeStickerName($('exprName').value || file.name).replace(/\s+/g, '_')) || exprType;
+    $('exprDownloadBtn').href = exprPrepared.dataUrl;
+    $('exprDownloadBtn').download = `${dlBase}.${exprPrepared.ext}`;
+    updateExprUploadState();
+  } catch (err) {
+    exprPrepared = null;
+    toast(err.message || 'Could not process image.', true);
+    updateExprUploadState();
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function clearExprUploader() {
+  exprSourceFile = null;
+  exprPrepared = null;
+  $('exprFileInput').value = '';
+  $('exprPreviewRow').hidden = true;
+  $('exprPreviewImg').removeAttribute('src');
+  updateExprUploadState();
+}
+
+$('exprTypeEmoji').onclick = () => { exprType = 'emoji'; applyExprTypeUI(); };
+$('exprTypeSticker').onclick = () => { exprType = 'sticker'; applyExprTypeUI(); };
+$('exprFit').onchange = () => { if (exprSourceFile) processExprFile(exprSourceFile); };
+$('exprKeepGif').onchange = () => { if (exprSourceFile && exprType === 'emoji') processExprFile(exprSourceFile); };
+$('exprGuild').onchange = updateExprUploadState;
+$('exprName').oninput = () => {
+  if (exprPrepared) {
+    const dlBase = (exprType === 'emoji' ? sanitizeEmojiName($('exprName').value) : sanitizeStickerName($('exprName').value).replace(/\s+/g, '_')) || exprType;
+    $('exprDownloadBtn').download = `${dlBase}.${exprPrepared.ext}`;
+  }
+};
+$('exprDropzone').onclick = () => $('exprFileInput').click();
+$('exprDropzone').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('exprFileInput').click(); } };
+$('exprFileInput').onchange = e => { const f = e.target.files?.[0]; if (f) processExprFile(f); };
+$('exprDropzone').ondragover = e => { e.preventDefault(); $('exprDropzone').classList.add('dragover'); };
+$('exprDropzone').ondragleave = () => $('exprDropzone').classList.remove('dragover');
+$('exprDropzone').ondrop = e => {
+  e.preventDefault();
+  $('exprDropzone').classList.remove('dragover');
+  const f = e.dataTransfer?.files?.[0];
+  if (f) processExprFile(f);
+};
+$('exprClearBtn').onclick = clearExprUploader;
+
+$('exprUploadBtn').onclick = async () => {
+  if (!exprPrepared) return toast('Choose an image first.', true);
+  const guildId = $('exprGuild').value;
+  if (!guildId) return toast('Connect the bot and pick a server first.', true);
+  const isEmoji = exprType === 'emoji';
+  const name = isEmoji ? sanitizeEmojiName($('exprName').value) : sanitizeStickerName($('exprName').value);
+  if (name.length < 2) {
+    return toast(isEmoji ? 'Enter an emoji name (2–32 letters, numbers, or _).' : 'Enter a sticker name (2–30 characters).', true);
+  }
+  const btn = $('exprUploadBtn');
+  btn.disabled = true;
+  btn.textContent = 'Uploading…';
+  try {
+    const payload = isEmoji
+      ? { guildId, name, dataUrl: exprPrepared.dataUrl }
+      : { guildId, name, tags: $('exprTags').value.trim() || '😀', description: $('exprDesc').value.trim(), saveToVault: $('exprSaveVault').checked, dataUrl: exprPrepared.dataUrl };
+    const endpoint = isEmoji ? '/api/emoji/upload' : '/api/stickers/upload';
+    const r = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      toast(d.error || 'Upload failed.', true);
+    } else {
+      render(d);
+      const label = isEmoji ? `Uploaded :${d.uploaded?.name || name}: to server!` : `Uploaded sticker "${d.uploaded?.name || name}"!`;
+      toast(label);
+      clearExprUploader();
+      $('exprName').value = '';
+    }
+  } catch {
+    toast('Network error while uploading.', true);
+  } finally {
+    updateExprUploadState();
+  }
+};
+applyExprTypeUI();
 $('stickerChannel').onchange = () => {
   renderStickersPage(state);
   if (lastLookedUpSticker) renderStickerLookupResult({ sticker: lastLookedUpSticker });

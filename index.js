@@ -1384,10 +1384,11 @@ async function handle(req, res) {
     return send(res, 404, { error: 'Not found' });
   }
 
+  const maxBodyBytes = (p === '/api/emoji/upload' || p === '/api/stickers/upload') ? 1_200_000 : 50_000;
   let raw = '';
   for await (const chunk of req) {
     raw += chunk;
-    if (raw.length > 50_000) return send(res, 413, { error: 'Request too large.' });
+    if (raw.length > maxBodyBytes) return send(res, 413, { error: 'Request too large.' });
   }
 
   let body;
@@ -1669,6 +1670,125 @@ async function handle(req, res) {
       return send(res, 200, status());
     } catch (err) {
       return send(res, 400, { error: err.message || 'Could not send sticker PNG.' });
+    }
+  }
+
+  if (p === '/api/emoji/upload') {
+    const guild = client.guilds.cache.get(body.guildId);
+    if (!guild) return send(res, 400, { error: 'Connect the bot to a server first.' });
+    const perms = guild.members.me?.permissions;
+    const canManage = perms && (
+      perms.has(PermissionFlagsBits.ManageGuildExpressions) ||
+      (PermissionFlagsBits.ManageEmojisAndStickers && perms.has(PermissionFlagsBits.ManageEmojisAndStickers))
+    );
+    if (!canManage) {
+      return send(res, 403, { error: 'Bot needs the "Manage Expressions" permission in that server.' });
+    }
+    const name = String(body.name || '').trim().replace(/[^a-zA-Z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32);
+    if (name.length < 2) return send(res, 400, { error: 'Emoji name must be 2–32 letters, numbers, or underscores.' });
+    const dataUrl = String(body.dataUrl || '');
+    const m = dataUrl.match(/^data:image\/(png|gif);base64,([A-Za-z0-9+/=]+)$/);
+    if (!m) return send(res, 400, { error: 'Upload a valid PNG or animated GIF emoji.' });
+    const mime = m[1];
+    const buf = Buffer.from(m[2], 'base64');
+    if (!buf.length || buf.length > 256 * 1024) {
+      return send(res, 400, { error: `Emoji must be 256 KB or smaller (got ${(buf.length / 1024).toFixed(1)} KB).` });
+    }
+    if (mime === 'png') {
+      const isPng = buf.length >= 24 && buf.readUInt32BE(0) === 0x89504e47 && buf.readUInt32BE(4) === 0x0d0a1a0a;
+      if (!isPng) return send(res, 400, { error: 'File is not a valid PNG image.' });
+      const w = buf.readUInt32BE(16);
+      const h = buf.readUInt32BE(20);
+      if (w > 128 || h > 128 || w === 0 || h === 0) {
+        return send(res, 400, { error: `Emoji PNG must be at most 128×128 px (got ${w}×${h}).` });
+      }
+    } else {
+      const isGif = buf.length >= 10 && (buf.subarray(0, 6).toString('ascii') === 'GIF87a' || buf.subarray(0, 6).toString('ascii') === 'GIF89a');
+      if (!isGif) return send(res, 400, { error: 'File is not a valid GIF image.' });
+    }
+    try {
+      const created = await guild.emojis.create({ attachment: buf, name, reason: 'Uploaded via dashboard' });
+      log(`Uploaded emoji :${created.name}: to ${guild.name} (${(buf.length / 1024).toFixed(1)} KB)`, 'info');
+      return send(res, 200, {
+        ...status(),
+        uploaded: {
+          type: 'emoji',
+          id: created.id,
+          name: created.name,
+          animated: Boolean(created.animated),
+          mention: `<${created.animated ? 'a' : ''}:${created.name}:${created.id}>`,
+          url: created.imageURL({ size: 128 }),
+        },
+      });
+    } catch (err) {
+      return send(res, 400, { error: `Discord refused emoji upload: ${err.message}` });
+    }
+  }
+
+  if (p === '/api/stickers/upload') {
+    const guild = client.guilds.cache.get(body.guildId);
+    if (!guild) return send(res, 400, { error: 'Connect the bot to a server first.' });
+    const perms = guild.members.me?.permissions;
+    const canManage = perms && (
+      perms.has(PermissionFlagsBits.ManageGuildExpressions) ||
+      (PermissionFlagsBits.ManageEmojisAndStickers && perms.has(PermissionFlagsBits.ManageEmojisAndStickers))
+    );
+    if (!canManage) {
+      return send(res, 403, { error: 'Bot needs the "Manage Expressions" permission in that server.' });
+    }
+    const name = String(body.name || '').trim().slice(0, 30);
+    if (name.length < 2) return send(res, 400, { error: 'Sticker name must be 2–30 characters.' });
+    const tags = String(body.tags || '😀').trim().slice(0, 200) || '😀';
+    const description = String(body.description || '').trim().slice(0, 100);
+    const dataUrl = String(body.dataUrl || '');
+    const m = dataUrl.match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
+    if (!m) return send(res, 400, { error: 'Sticker upload must be a PNG image.' });
+    const buf = Buffer.from(m[1], 'base64');
+    if (!buf.length || buf.length > 512 * 1024) {
+      return send(res, 400, { error: `Sticker must be 512 KB or smaller (got ${(buf.length / 1024).toFixed(1)} KB).` });
+    }
+    const isPng = buf.length >= 24 && buf.readUInt32BE(0) === 0x89504e47 && buf.readUInt32BE(4) === 0x0d0a1a0a;
+    if (!isPng) return send(res, 400, { error: 'File is not a valid PNG image.' });
+    const w = buf.readUInt32BE(16);
+    const h = buf.readUInt32BE(20);
+    if (w !== 320 || h !== 320) {
+      return send(res, 400, { error: `Discord stickers must be exactly 320×320 px (got ${w}×${h}).` });
+    }
+    try {
+      const safeFile = (name.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'sticker') + '.png';
+      const created = await guild.stickers.create({
+        file: { attachment: buf, name: safeFile },
+        name,
+        tags,
+        description,
+        reason: 'Uploaded via dashboard',
+      });
+      if (body.saveToVault !== false) {
+        fun.saveStickerToVault({
+          id: created.id,
+          name: created.name,
+          description: created.description || description,
+          tags: created.tags || tags,
+          format: 1,
+          formatName: 'PNG',
+          isLottie: false,
+          url: created.url,
+          guildName: guild.name,
+        }, config, save);
+      }
+      log(`Uploaded sticker "${created.name}" to ${guild.name} (${(buf.length / 1024).toFixed(1)} KB)`, 'info');
+      return send(res, 200, {
+        ...status(),
+        uploaded: {
+          type: 'sticker',
+          id: created.id,
+          name: created.name,
+          tags: created.tags || tags,
+          url: created.url,
+        },
+      });
+    } catch (err) {
+      return send(res, 400, { error: `Discord refused sticker upload: ${err.message}` });
     }
   }
 
