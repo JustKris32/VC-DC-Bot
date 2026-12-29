@@ -1,5 +1,6 @@
 const zlib = require('zlib');
 const crypto = require('crypto');
+const aiMemory = require('./aiMemory');
 const {
   SlashCommandBuilder, EmbedBuilder, AttachmentBuilder,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, MessageFlags,
@@ -306,22 +307,34 @@ function c4Search(board, depth, alpha, beta, curSide, aiSide) {
   }
   return best;
 }
-function c4AiMove(g) {
+function boardSig(g) {
+  const raw = g.board.join('');
+  return raw.length <= 48 ? `${g.turn}:${raw}` : `${g.turn}:${crypto.createHash('sha1').update(raw).digest('hex').slice(0, 14)}`;
+}
+
+function c4AiMove(g, config = null) {
   const cols = [3, 2, 4, 1, 5, 0, 6].filter(c => c4DropRow(g.board, c) >= 0);
   if (!cols.length) return null;
   const opp = g.turn === 1 ? 2 : 1;
+  const posKey = boardSig(g);
+  const pickWithMem = c => {
+    if (config && g.aiSide && g.turn === g.aiSide) aiMemory.recordAiDecision(g, posKey, String(c));
+    return c;
+  };
   if (g.aiLevel === 'easy') {
-    // Mostly random; spots an immediate win only ~40% of the time
+    // Mostly random; spots an immediate win only ~40% of the time; very gentle learning
     if (Math.random() < 0.4) {
       for (const c of cols) {
         const r = c4DropRow(g.board, c);
         g.board[r * C4_W + c] = g.turn;
         const w = c4FindWin(g.board);
         g.board[r * C4_W + c] = 0;
-        if (w) return c;
+        if (w) return pickWithMem(c);
       }
     }
-    return cols[Math.floor(Math.random() * cols.length)];
+    let scored = cols.map(c => ({ c, key: String(c), s: Math.random() * 10 }));
+    if (config) scored = aiMemory.applyPatternAvoidance(config, 'connect4', posKey, scored, 'easy', 2.2);
+    return pickWithMem(scored[0].c);
   }
   if (g.aiLevel === 'medium') {
     // Casual: takes immediate wins, blocks obvious threats ~65% of the time, otherwise relaxed play
@@ -330,7 +343,7 @@ function c4AiMove(g) {
       g.board[r * C4_W + c] = g.turn;
       const w = c4FindWin(g.board);
       g.board[r * C4_W + c] = 0;
-      if (w) return c;
+      if (w) return pickWithMem(c);
     }
     if (Math.random() < 0.65) {
       for (const c of cols) {
@@ -338,31 +351,31 @@ function c4AiMove(g) {
         g.board[r * C4_W + c] = opp;
         const w = c4FindWin(g.board);
         g.board[r * C4_W + c] = 0;
-        if (w) return c;
+        if (w) return pickWithMem(c);
       }
     }
     // Slight preference for middle columns without deep lookahead
-    const weighted = [];
-    for (const c of cols) {
-      const w = Math.max(1, 4 - Math.abs(c - 3));
-      for (let i = 0; i < w; i++) weighted.push(c);
-    }
-    return weighted[Math.floor(Math.random() * weighted.length)];
+    let scored = cols.map(c => ({ c, key: String(c), s: (4 - Math.abs(c - 3)) * 1.4 + Math.random() * 4 })).sort((a, b) => b.s - a.s);
+    if (config) scored = aiMemory.applyPatternAvoidance(config, 'connect4', posKey, scored, 'medium', 2.6);
+    const pool = scored.slice(0, Math.min(3, scored.length));
+    return pickWithMem(pool[Math.floor(Math.random() * pool.length)].c);
   }
-  // Hard: depth-4 alpha-beta search
+  // Hard: depth-4 alpha-beta search with learned blunder avoidance
   const depth = 4;
   const board = [...g.board];
-  let bestScore = -Infinity;
-  let bestCols = [];
+  let scored = [];
   for (const col of cols) {
     const r = c4DropRow(board, col);
     board[r * C4_W + col] = g.turn;
     const score = c4Search(board, depth, -Infinity, Infinity, opp, g.turn);
     board[r * C4_W + col] = 0;
-    if (score > bestScore + 2) { bestScore = score; bestCols = [col]; }
-    else if (Math.abs(score - bestScore) <= 2) bestCols.push(col);
+    scored.push({ col, key: String(col), s: score });
   }
-  return bestCols[Math.floor(Math.random() * bestCols.length)];
+  scored.sort((a, b) => b.s - a.s);
+  if (config) scored = aiMemory.applyPatternAvoidance(config, 'connect4', posKey, scored, 'hard', 120);
+  const bestScore = scored[0].s;
+  const bestCols = scored.filter(x => bestScore - x.s <= 2).map(x => x.col);
+  return pickWithMem(bestCols[Math.floor(Math.random() * bestCols.length)]);
 }
 function c4Move(g, col) {
   if (g.status !== 'active') return { error: 'Game is already over.' };
@@ -571,32 +584,45 @@ function ckSearch(board, depth, alpha, beta, curSide, aiSide) {
   }
   return best;
 }
-function ckAiMove(g) {
+function ckAiMove(g, config = null) {
   const moves = ckLegal(g);
   if (!moves.length) return null;
-  if (g.aiLevel === 'easy') return moves[Math.floor(Math.random() * moves.length)];
+  const posKey = boardSig(g);
+  const pickWithMem = m => {
+    if (config && g.aiSide && g.turn === g.aiSide && m) aiMemory.recordAiDecision(g, posKey, `${m.from}-${m.to}`);
+    return m;
+  };
+  if (g.aiLevel === 'easy') {
+    let scored = moves.map(m => ({ m, key: `${m.from}-${m.to}`, s: Math.random() * 10 }));
+    if (config) scored = aiMemory.applyPatternAvoidance(config, 'checkers', posKey, scored, 'easy', 2.2);
+    return pickWithMem(scored[0].m);
+  }
   if (g.aiLevel === 'medium') {
     // Casual: shallow 1-ply eval with human noise, picking from top half
-    const scored = moves.map(m => {
+    let scored = moves.map(m => {
       const b2 = [...g.board];
       ckApplyMove(b2, m);
-      return { m, s: ckEval(b2, g.turn) + (Math.random() - 0.5) * 180 };
+      return { m, key: `${m.from}-${m.to}`, s: ckEval(b2, g.turn) + (Math.random() - 0.5) * 180 };
     }).sort((a, b) => b.s - a.s);
+    if (config) scored = aiMemory.applyPatternAvoidance(config, 'checkers', posKey, scored, 'medium', 45);
     const pool = scored.slice(0, Math.max(2, Math.ceil(scored.length * 0.55)));
-    return pool[Math.floor(Math.random() * pool.length)].m;
+    return pickWithMem(pool[Math.floor(Math.random() * pool.length)].m);
   }
-  // Hard: depth-4 alpha-beta search
+  // Hard: depth-4 alpha-beta search with learned blunder avoidance
   const depth = 4;
-  let best = -Infinity, pool = [];
+  let scored = [];
   for (const m of moves) {
     const b2 = [...g.board];
     const promo = ckApplyMove(b2, m);
     const keepTurn = m.cap !== undefined && !promo && ckMovesForSq(b2, m.to, g.turn).jumps.length > 0;
     const val = ckSearch(b2, depth - 1, -Infinity, Infinity, keepTurn ? g.turn : (g.turn === 1 ? 2 : 1), g.turn);
-    if (val > best + 2) { best = val; pool = [m]; }
-    else if (Math.abs(val - best) <= 2) pool.push(m);
+    scored.push({ m, key: `${m.from}-${m.to}`, s: val });
   }
-  return pool[Math.floor(Math.random() * pool.length)];
+  scored.sort((a, b) => b.s - a.s);
+  if (config) scored = aiMemory.applyPatternAvoidance(config, 'checkers', posKey, scored, 'hard', 95);
+  const best = scored[0].s;
+  const pool = scored.filter(x => best - x.s <= 2).map(x => x.m);
+  return pickWithMem(pool[Math.floor(Math.random() * pool.length)]);
 }
 function renderCheckersPng(g, selSq = -1) {
   const SQ = 58, B = 24, SIZE = B * 2 + SQ * 8; // 512
@@ -738,20 +764,30 @@ function otMove(g, sq) {
   }
   return { ok: true };
 }
-function otAiMove(g) {
+function otAiMove(g, config = null) {
   const moves = otLegal(g.board, g.turn);
   if (!moves.length) return null;
-  if (g.aiLevel === 'easy') return moves[Math.floor(Math.random() * moves.length)].sq;
+  const posKey = boardSig(g);
+  const pickWithMem = sq => {
+    if (config && g.aiSide && g.turn === g.aiSide && sq !== null) aiMemory.recordAiDecision(g, posKey, String(sq));
+    return sq;
+  };
+  if (g.aiLevel === 'easy') {
+    let scored = moves.map(m => ({ sq: m.sq, key: String(m.sq), s: Math.random() * 10 }));
+    if (config) scored = aiMemory.applyPatternAvoidance(config, 'othello', posKey, scored, 'easy', 2.2);
+    return pickWithMem(scored[0].sq);
+  }
   if (g.aiLevel === 'medium') {
     // Casual: prefers flipping more discs with generous randomness instead of strict corner theory
-    const scored = moves.map(m => ({ sq: m.sq, s: m.flips.length * 4 + (Math.random() - 0.5) * 28 }))
+    let scored = moves.map(m => ({ sq: m.sq, key: String(m.sq), s: m.flips.length * 4 + (Math.random() - 0.5) * 28 }))
       .sort((a, b) => b.s - a.s);
+    if (config) scored = aiMemory.applyPatternAvoidance(config, 'othello', posKey, scored, 'medium', 9);
     const pool = scored.slice(0, Math.max(2, Math.ceil(scored.length * 0.6)));
-    return pool[Math.floor(Math.random() * pool.length)].sq;
+    return pickWithMem(pool[Math.floor(Math.random() * pool.length)].sq);
   }
-  // Hard: positional weights + mobility + avoid gifting corners
+  // Hard: positional weights + mobility + avoid gifting corners + learned avoidance
   const opp = g.turn === 1 ? 2 : 1;
-  let best = -Infinity, pick = moves[0].sq;
+  let scored = [];
   for (const m of moves) {
     const b2 = [...g.board];
     b2[m.sq] = g.turn;
@@ -760,9 +796,11 @@ function otAiMove(g) {
     let score = OT_WEIGHTS[m.sq] + m.flips.length * 2 - oppM.length * 8;
     if (oppM.some(om => om.sq === 0 || om.sq === 7 || om.sq === 56 || om.sq === 63)) score -= 120;
     score += Math.random() * 4;
-    if (score > best) { best = score; pick = m.sq; }
+    scored.push({ sq: m.sq, key: String(m.sq), s: score });
   }
-  return pick;
+  scored.sort((a, b) => b.s - a.s);
+  if (config) scored = aiMemory.applyPatternAvoidance(config, 'othello', posKey, scored, 'hard', 28);
+  return pickWithMem(scored[0].sq);
 }
 function renderOthelloPng(g) {
   const SQ = 58, B = 24, SIZE = B * 2 + SQ * 8;
@@ -839,31 +877,47 @@ function tttMinimax(board, cur, ai) {
   }
   return best;
 }
-function tttAiMove(g) {
+function tttAiMove(g, config = null) {
   const open = g.board.map((v, i) => (v === 0 ? i : -1)).filter(i => i >= 0);
   if (!open.length) return null;
-  if (g.aiLevel === 'easy') return open[Math.floor(Math.random() * open.length)];
+  const posKey = boardSig(g);
+  const pickWithMem = i => {
+    if (config && g.aiSide && g.turn === g.aiSide && i !== null) aiMemory.recordAiDecision(g, posKey, String(i));
+    return i;
+  };
+  if (g.aiLevel === 'easy') {
+    let scored = open.map(i => ({ i, key: String(i), s: Math.random() * 10 }));
+    if (config) scored = aiMemory.applyPatternAvoidance(config, 'tictactoe', posKey, scored, 'easy', 2.4);
+    return pickWithMem(scored[0].i);
+  }
   if (g.aiLevel === 'medium') {
-    // Casual: usually takes an instant win, otherwise plays randomly ~70% of the time
+    // Casual: usually takes an instant win, otherwise plays randomly ~70% of the time with gentle learning
     if (Math.random() < 0.8) {
       for (const i of open) {
         g.board[i] = g.turn;
         const w = tttFindWin(g.board);
         g.board[i] = 0;
-        if (w) return i;
+        if (w) return pickWithMem(i);
       }
     }
-    if (Math.random() < 0.7) return open[Math.floor(Math.random() * open.length)];
+    if (Math.random() < 0.7) {
+      let scored = open.map(i => ({ i, key: String(i), s: Math.random() * 10 }));
+      if (config) scored = aiMemory.applyPatternAvoidance(config, 'tictactoe', posKey, scored, 'medium', 4);
+      return pickWithMem(scored[0].i);
+    }
   }
-  let best = -Infinity, picks = [];
+  let scored = [];
   for (const i of open) {
     g.board[i] = g.turn;
     const s = tttMinimax(g.board, g.turn === 1 ? 2 : 1, g.turn);
     g.board[i] = 0;
-    if (s > best) { best = s; picks = [i]; }
-    else if (s === best) picks.push(i);
+    scored.push({ i, key: String(i), s });
   }
-  return picks[Math.floor(Math.random() * picks.length)];
+  scored.sort((a, b) => b.s - a.s);
+  if (config) scored = aiMemory.applyPatternAvoidance(config, 'tictactoe', posKey, scored, 'hard', 2);
+  const best = scored[0].s;
+  const picks = scored.filter(x => x.s === best).map(x => x.i);
+  return pickWithMem(picks[Math.floor(Math.random() * picks.length)]);
 }
 function tttMove(g, idx) {
   if (g.status !== 'active') return { error: 'Game is already over.' };
@@ -940,23 +994,23 @@ function renderGamePng(g, sel = -1) {
   return renderTicTacToePng(g);
 }
 
-function applyAiTurnIfNeeded(g) {
+function applyAiTurnIfNeeded(g, config = null) {
   let guard = 0;
   while (g.status === 'active' && g.aiSide && g.turn === g.aiSide && guard++ < 8) {
     if (g.type === 'connect4') {
-      const col = c4AiMove(g);
+      const col = c4AiMove(g, config);
       if (col === null) break;
       c4Move(g, col);
     } else if (g.type === 'checkers') {
-      const m = ckAiMove(g);
+      const m = ckAiMove(g, config);
       if (!m) break;
       ckMove(g, m.from, m.to);
     } else if (g.type === 'othello') {
-      const sq = otAiMove(g);
+      const sq = otAiMove(g, config);
       if (sq === null) break;
       otMove(g, sq);
     } else {
-      const idx = tttAiMove(g);
+      const idx = tttAiMove(g, config);
       if (idx === null) break;
       tttMove(g, idx);
     }
@@ -964,7 +1018,7 @@ function applyAiTurnIfNeeded(g) {
 }
 
 function clientState(g) {
-  const { history, ...rest } = g;
+  const { history, aiTrace, ...rest } = g;
   const out = {
     ...rest,
     canUndo: Boolean(history?.length),
@@ -992,6 +1046,15 @@ function recordStats(config, save, g) {
   if (g.winner === 1) { bump(g.p1Id, g.p1Name, 'wins'); bump(g.p2Id, g.p2Name, 'losses'); }
   else if (g.winner === 2) { bump(g.p2Id, g.p2Name, 'wins'); bump(g.p1Id, g.p1Name, 'losses'); }
   else { bump(g.p1Id, g.p1Name, 'draws'); bump(g.p2Id, g.p2Name, 'draws'); }
+  if (g.aiSide && !g.aiRecorded) {
+    g.aiRecorded = true;
+    const outcome = g.winner === 0 ? 'draw' : (g.winner === g.aiSide ? 'win' : 'loss');
+    const ev = aiMemory.recordOutcome(config, save, g.type, outcome, g.aiTrace || []);
+    if (ev.evolved && ev.notice) {
+      g.evolutionNotice = ev.notice;
+      g.commentary = `${g.commentary ? g.commentary + '\n' : ''}${ev.notice}`;
+    }
+  }
   save();
 }
 
@@ -1000,7 +1063,7 @@ function saveGames(config, save) {
   config.boardGames = [...activeBoardGames.values()]
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 30)
-    .map(({ history, ...rest }) => rest);
+    .map(({ history, aiTrace, ...rest }) => rest);
   save();
 }
 function loadGames(config) {
@@ -1041,9 +1104,10 @@ function buildDiscordPayload(g) {
     const { b, w } = otCounts(g.board);
     extra = `\n⚫ Black: **${b}** · ⚪ White: **${w}**`;
   }
+  const evoWarn = g.status === 'active' && g.aiSide && g.aiWarning ? `\n${g.aiWarning}` : '';
   const desc = (g.status === 'active'
     ? `Turn: **${turnName}**`
-    : `🏁 **${g.resultText}**`) + extra + (g.commentary ? `\n${g.commentary}` : '');
+    : `🏁 **${g.resultText}**`) + extra + (g.commentary ? `\n${g.commentary}` : '') + evoWarn;
 
   const emb = new EmbedBuilder()
     .setColor(g.status === 'active' ? meta.color : 0x22c55e)
@@ -1176,6 +1240,12 @@ async function handleSlash(i, { config, save, trackCommand }) {
     guildId: i.guildId,
     channelId: i.channelId,
   });
+  if (g.aiSide) {
+    g.aiWarning = aiMemory.getWarningLine(config, type, g.aiLevel);
+    g.aiTrace = [];
+    g.aiRecorded = false;
+    g.evolutionNotice = '';
+  }
   activeBoardGames.set(g.id, g);
   if (activeBoardGames.size > 40) activeBoardGames.delete(activeBoardGames.keys().next().value);
   saveGames(config, save);
@@ -1201,6 +1271,12 @@ async function handleComponent(i, { config, save }) {
       channelId: g.channelId,
     });
     next.id = g.id;
+    if (next.aiSide) {
+      next.aiWarning = aiMemory.getWarningLine(config, next.type, next.aiLevel);
+      next.aiTrace = [];
+      next.aiRecorded = false;
+      next.evolutionNotice = '';
+    }
     activeBoardGames.set(g.id, next);
     selectedSquare.delete(g.id);
     saveGames(config, save);
@@ -1242,7 +1318,7 @@ async function handleComponent(i, { config, save }) {
   }
   if (res.error) return i.reply({ content: res.error, flags: MessageFlags.Ephemeral });
 
-  applyAiTurnIfNeeded(g);
+  applyAiTurnIfNeeded(g, config);
   if (g.status !== 'active') recordStats(config, save, g);
   saveGames(config, save);
   return i.update(buildDiscordPayload(g));

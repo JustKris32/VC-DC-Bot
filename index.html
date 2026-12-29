@@ -765,6 +765,29 @@
     font-size: 12px;
     color: var(--text);
   }
+  .ai-warn-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    margin-top: 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    background: rgba(245, 158, 11, 0.1);
+    font-size: 12.5px;
+    color: #fde68a;
+    line-height: 1.4;
+  }
+  .cmd-loading-msg {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 4px;
+    font-size: 14px;
+    color: var(--text);
+  }
 
   .sticker-lookup-layout {
     display: grid;
@@ -1537,6 +1560,10 @@
             <h2 id="chessStatusTitle">Ready to play</h2>
             <p class="sub" id="chessCommentary" style="margin-top:4px;">Click a piece to see legal moves and highlights.</p>
             <div id="chessOpeningLine" class="cmd-meta" style="margin-top:8px;font-family:var(--font-mono);"></div>
+            <div class="ai-warn-bar" id="chessAiWarn" hidden>
+              <span id="chessAiWarnText"></span>
+              <button type="button" class="chip-btn" id="chessResetAiBtn">Reset AI</button>
+            </div>
 
             <div class="btn-row" style="margin-top:14px;">
               <button type="button" class="btn secondary sm" id="chessUndoBtn">Undo</button>
@@ -1618,6 +1645,10 @@
             <h2 id="bgStatusTitle">Select a game</h2>
             <p class="sub" id="bgCommentary" style="margin-top:4px;"></p>
             <div id="bgMetaLine" class="cmd-meta" style="margin-top:8px;font-family:var(--font-mono);"></div>
+            <div class="ai-warn-bar" id="bgAiWarn" hidden>
+              <span id="bgAiWarnText"></span>
+              <button type="button" class="chip-btn" id="bgResetAiBtn">Reset AI</button>
+            </div>
 
             <div class="btn-row" style="margin-top:14px;">
               <button type="button" class="btn secondary sm" id="bgUndoBtn" disabled>Undo</button>
@@ -1814,8 +1845,9 @@ const LOG_LEVELS = [['all', 'All'], ['error', 'Errors'], ['voice', 'Voice'], ['s
 const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
 const EMBED_SWATCHES = ['#5865f2', '#22c55e', '#f59e0b', '#ef4444', '#ec4899', '#06b6d4'];
 
-let state = { online: false, guilds: [], logs: [], inbox: [], away: [], reminders: [], favorites: [], stats: {} };
+let state = { online: false, guilds: [], logs: [], inbox: [], away: [], reminders: [], favorites: [], stats: {}, aiMemory: { games: {} } };
 let catalog = [];
+let loadingMessages = {};
 let tab = 'home';
 let cmdCategory = 'all';
 let selectedCmd = 'joke';
@@ -2185,7 +2217,10 @@ async function runSelectedCommand(mode, overrideName, overrideArgs, targetBox) {
   const name = overrideName || selectedCmd;
   const args = overrideArgs || Object.fromEntries(Object.entries(runnerInputs).map(([k, i]) => [k, i.value]));
   const box = targetBox || $('runnerResult');
-  toast(mode === 'send' ? `Sending /${name}...` : `Running /${name}...`);
+  const waitText = loadingMessages[name] || `Running /${name} — hang tight! ✨`;
+  box.hidden = false;
+  box.replaceChildren(el('div', { className: 'cmd-loading-msg', textContent: waitText }));
+  toast(mode === 'send' ? waitText : waitText);
   try {
     const body = { name, args, mode };
     if (mode === 'send') {
@@ -2206,6 +2241,7 @@ async function runSelectedCommand(mode, overrideName, overrideArgs, targetBox) {
     );
     toast(mode === 'send' ? `Sent /${name} to Discord` : `/${name} ready`);
   } catch (e) {
+    box.replaceChildren(el('p', { className: 'sub', style: 'color:#fca5a5;', textContent: e.message }));
     toast(e.message, true);
   }
 }
@@ -3672,6 +3708,9 @@ function renderChessBoard() {
     g.opening ? `Opening: ${g.opening}` : null,
     `Move ${g.fullmove}`,
   ].filter(Boolean).join(' · ');
+  const chessWarnText = g.aiColor ? (g.evolutionNotice || g.aiWarning || '') : '';
+  $('chessAiWarn').hidden = !chessWarnText;
+  $('chessAiWarnText').textContent = chessWarnText;
 
   // Moves list
   const movesEl = $('chessMoves');
@@ -3719,6 +3758,8 @@ async function handleSquareClick(sq) {
         body: JSON.stringify({ id: g.id, from: chessSelected, to: sq, promo: promo || undefined }),
       });
       chessGame = data.game;
+      if (data.aiMemory) state.aiMemory = data.aiMemory;
+      if (data.game?.evolutionNotice) toast(data.game.evolutionNotice);
       chessSelected = -1;
       renderChessBoard();
     } catch (e) {
@@ -3750,6 +3791,7 @@ async function startNewWebChess() {
       }),
     });
     chessGame = data.game;
+    if (data.aiMemory) state.aiMemory = data.aiMemory;
     chessSelected = -1;
     chessHint = null;
     renderChessBoard();
@@ -3902,6 +3944,8 @@ async function sendBgMove(payload) {
       body: JSON.stringify({ id: bgGame.id, ...payload }),
     });
     bgGame = data.game;
+    if (data.aiMemory) state.aiMemory = data.aiMemory;
+    if (data.game?.evolutionNotice) toast(data.game.evolutionNotice);
     bgCkSel = bgGame.type === 'checkers' && bgGame.mustJumpFrom >= 0 ? bgGame.mustJumpFrom : -1;
     renderBgBoard();
   } catch (e) {
@@ -4020,6 +4064,9 @@ function renderBgBoard() {
   if (g.type === 'othello' && g.counts) metaParts.push(`Black ${g.counts.b} · White ${g.counts.w}`);
   if (g.aiSide) metaParts.push(`AI: ${g.aiLevel}`);
   $('bgMetaLine').textContent = metaParts.join(' · ');
+  const bgWarnText = g.aiSide ? (g.evolutionNotice || g.aiWarning || '') : '';
+  $('bgAiWarn').hidden = !bgWarnText;
+  $('bgAiWarnText').textContent = bgWarnText;
   $('bgUndoBtn').disabled = !g.canUndo;
   $('bgResignBtn').disabled = g.status !== 'active';
   $('bgPngLink').hidden = false;
@@ -4040,6 +4087,7 @@ async function startNewWebBoardGame() {
       }),
     });
     bgGame = data.game;
+    if (data.aiMemory) state.aiMemory = data.aiMemory;
     bgCkSel = -1;
     renderBgBoard();
   } catch (e) {
@@ -4121,10 +4169,31 @@ $('bgShareBtn').onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
+$('chessResetAiBtn').onclick = async () => {
+  if (!(await askConfirm('Reset Chess AI memory?', 'Clears learned patterns and resets the Chess AI back to Gen 1.', 'Reset AI', true))) return;
+  try {
+    const data = await api('/api/ai/reset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ game: 'chess' }) });
+    if (data.aiMemory) state.aiMemory = data.aiMemory;
+    toast('Chess AI reset to Gen 1');
+    startNewWebChess();
+  } catch (e) { toast(e.message, true); }
+};
+$('bgResetAiBtn').onclick = async () => {
+  const label = BG_TABS.find(t => t[0] === bgType)?.[1] || bgType;
+  if (!(await askConfirm(`Reset ${label} AI memory?`, `Clears learned patterns and resets the ${label} AI back to Gen 1.`, 'Reset AI', true))) return;
+  try {
+    const data = await api('/api/ai/reset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ game: bgType }) });
+    if (data.aiMemory) state.aiMemory = data.aiMemory;
+    toast(`${label} AI reset to Gen 1`);
+    startNewWebBoardGame();
+  } catch (e) { toast(e.message, true); }
+};
+
 async function init() {
   try {
     const [cmdsData, statusData] = await Promise.all([api('/api/commands'), api('/api/status')]);
     catalog = cmdsData.catalog || [];
+    loadingMessages = cmdsData.loadingMessages || {};
     render(statusData);
     renderRunner();
   } catch (e) {

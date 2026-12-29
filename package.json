@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node index.js",
     "start": "node index.js",
-    "build": "node --check index.js && node --check fun.js && node --check chess.js && node --check boardgames.js"
+    "build": "node --check index.js && node --check fun.js && node --check chess.js && node --check boardgames.js && node --check aiMemory.js"
   },
   "engines": { "node": ">=22.12.0" },
   "dependencies": {

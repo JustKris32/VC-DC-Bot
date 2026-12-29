@@ -13,6 +13,7 @@ const {
 const fun = require('./fun');
 const chess = require('./chess');
 const boardgames = require('./boardgames');
+const aiMemory = require('./aiMemory');
 
 // On Railway, an attached volume keeps the saved config across redeploys
 const FILE = path.join(process.env.RAILWAY_VOLUME_MOUNT_PATH || __dirname, 'config.json');
@@ -50,6 +51,7 @@ chess.loadGames(config);
 const webChessGames = new Map(); // id -> ChessGame (dashboard sandbox games)
 config.boardGames = Array.isArray(config.boardGames) ? config.boardGames : [];
 config.arcadeStats = config.arcadeStats && typeof config.arcadeStats === 'object' ? config.arcadeStats : {};
+aiMemory.ensureAiMemory(config);
 boardgames.loadGames(config);
 const webBoardGames = new Map(); // id -> board game state (dashboard sandbox)
 
@@ -1011,6 +1013,7 @@ const status = () => {
       chessActive: [...chess.activeGames.values()].filter(g => g.status === 'active').length,
       arcadeActive: [...boardgames.activeBoardGames.values()].filter(g => g.status === 'active').length,
     },
+    aiMemory: aiMemory.summary(config),
     savedStickers: config.savedStickers || [],
     logs,
     inbox: config.inbox || [],
@@ -1108,7 +1111,8 @@ async function handle(req, res) {
   }
   if (req.method === 'GET' && p === '/api/status') return send(res, 200, status());
   if (req.method === 'GET' && p === '/api/commands') {
-    return send(res, 200, { catalog: fun.catalog, favorites: config.favorites, stats: config.stats });
+    const loadingMessages = Object.fromEntries(fun.catalog.map(c => [c.name, fun.getLoadingText(c.name)]));
+    return send(res, 200, { catalog: fun.catalog, favorites: config.favorites, stats: config.stats, loadingMessages });
   }
   if (req.method === 'GET' && p === '/api/export-config') {
     const safeExport = {
@@ -1118,6 +1122,7 @@ async function handle(req, res) {
       savedStickers: config.savedStickers || [],
       chessStats: config.chessStats || {},
       arcadeStats: config.arcadeStats || {},
+      aiMemory: config.aiMemory || {},
       guilds: config.guilds,
       reminders: config.reminders,
       exportedAt: new Date().toISOString(),
@@ -1301,6 +1306,15 @@ async function handle(req, res) {
     return send(res, 200, status());
   }
 
+  if (p === '/api/ai/reset') {
+    const gameType = String(body.game || 'all').trim();
+    if (!aiMemory.resetMemory(config, save, gameType)) {
+      return send(res, 400, { error: 'Unknown game type for AI reset.' });
+    }
+    log(`Reset adaptive AI memory (${gameType})`, 'info');
+    return send(res, 200, { ok: true, aiMemory: aiMemory.summary(config) });
+  }
+
   if (p.startsWith('/api/chess/web/')) {
     const action = p.slice('/api/chess/web/'.length);
     if (action === 'new') {
@@ -1326,14 +1340,18 @@ async function handle(req, res) {
         g.whiteName = userPlaysWhite ? 'You' : botLabel;
         g.blackName = userPlaysWhite ? botLabel : 'You';
         g.flip = !userPlaysWhite;
+        g.aiTrace = [];
+        g.aiRecorded = false;
+        g.aiWarning = aiMemory.getWarningLine(config, 'chess', g.aiLevel);
+        g.evolutionNotice = '';
         if (g.aiColor === 'w') {
-          const aiMove = chess.pickAiMove(g, g.aiLevel);
+          const aiMove = chess.pickAiMove(g, g.aiLevel, config);
           if (aiMove) g.move(aiMove);
         }
       }
       webChessGames.set(g.id, g);
       if (webChessGames.size > 50) webChessGames.delete(webChessGames.keys().next().value);
-      return send(res, 200, { game: g.clientState() });
+      return send(res, 200, { game: { ...g.clientState(), aiWarning: g.aiWarning || '', evolutionNotice: g.evolutionNotice || '' }, aiMemory: aiMemory.summary(config) });
     }
 
     const g = webChessGames.get(String(body.id || ''));
@@ -1346,10 +1364,19 @@ async function handle(req, res) {
       const resMove = g.move(mvInput);
       if (resMove.error) return send(res, 400, { error: resMove.error });
       if (g.status === 'active' && g.aiColor && g.turn === g.aiColor) {
-        const aiMove = chess.pickAiMove(g, g.aiLevel);
+        const aiMove = chess.pickAiMove(g, g.aiLevel, config);
         if (aiMove) g.move(aiMove);
       }
-      return send(res, 200, { game: g.clientState() });
+      if (g.status !== 'active' && g.aiColor && !g.aiRecorded) {
+        g.aiRecorded = true;
+        const outcome = g.winner === 'draw' || !g.winner ? 'draw' : (g.winner === g.aiColor ? 'win' : 'loss');
+        const ev = aiMemory.recordOutcome(config, save, 'chess', outcome, g.aiTrace || []);
+        if (ev.evolved && ev.notice) {
+          g.evolutionNotice = ev.notice;
+          g.commentary = `${g.commentary ? g.commentary + ' ' : ''}${ev.notice}`;
+        }
+      }
+      return send(res, 200, { game: { ...g.clientState(), aiWarning: g.aiWarning || '', evolutionNotice: g.evolutionNotice || '' }, aiMemory: aiMemory.summary(config) });
     }
     if (action === 'undo') {
       const plies = g.aiColor ? (g.turn === (g.aiColor === 'w' ? 'b' : 'w') ? 2 : 1) : 1;
@@ -1412,9 +1439,15 @@ async function handle(req, res) {
         aiLevel: difficulty,
       });
       if (pass) g.aiSide = 0;
+      else {
+        g.aiTrace = [];
+        g.aiRecorded = false;
+        g.aiWarning = aiMemory.getWarningLine(config, type, g.aiLevel);
+        g.evolutionNotice = '';
+      }
       webBoardGames.set(g.id, g);
       if (webBoardGames.size > 60) webBoardGames.delete(webBoardGames.keys().next().value);
-      return send(res, 200, { game: boardgames.clientState(g) });
+      return send(res, 200, { game: boardgames.clientState(g), aiMemory: aiMemory.summary(config) });
     }
     const g = webBoardGames.get(String(body.id || ''));
     if (!g) return send(res, 404, { error: 'Game session not found. Start a new game.' });
@@ -1425,8 +1458,17 @@ async function handle(req, res) {
       else if (g.type === 'othello') resMove = boardgames.otMove(g, body.sq);
       else resMove = boardgames.tttMove(g, body.index);
       if (resMove.error) return send(res, 400, { error: resMove.error });
-      boardgames.applyAiTurnIfNeeded(g);
-      return send(res, 200, { game: boardgames.clientState(g) });
+      boardgames.applyAiTurnIfNeeded(g, config);
+      if (g.status !== 'active' && g.aiSide && !g.aiRecorded) {
+        g.aiRecorded = true;
+        const outcome = g.winner === 0 ? 'draw' : (g.winner === g.aiSide ? 'win' : 'loss');
+        const ev = aiMemory.recordOutcome(config, save, g.type, outcome, g.aiTrace || []);
+        if (ev.evolved && ev.notice) {
+          g.evolutionNotice = ev.notice;
+          g.commentary = `${g.commentary ? g.commentary + ' ' : ''}${ev.notice}`;
+        }
+      }
+      return send(res, 200, { game: boardgames.clientState(g), aiMemory: aiMemory.summary(config) });
     }
     if (action === 'undo') {
       const steps = g.aiSide ? 2 : 1;

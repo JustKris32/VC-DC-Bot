@@ -1,5 +1,6 @@
 const zlib = require('zlib');
 const crypto = require('crypto');
+const aiMemory = require('./aiMemory');
 
 // ============================================================
 // Pure-JS PNG Encoder (zero native dependencies)
@@ -1355,67 +1356,81 @@ function searchAlphaBeta(game, depth, alpha, beta, maximizing) {
   }
 }
 
-function pickAiMove(game, level = 'medium') {
+function chessPosKey(game) {
+  return game.fen().split(' ').slice(0, 2).join(' ');
+}
+
+function pickAiMove(game, level = 'medium', config = null) {
   const legal = game.legalMoves();
   if (!legal.length) return null;
   const maximizing = game.turn === 'w';
+  const posKey = chessPosKey(game);
+  const remember = m => {
+    if (m && config && game.aiColor && game.turn === game.aiColor) {
+      aiMemory.recordAiDecision(game, posKey, `${sqName(m.from)}${sqName(m.to)}${m.promo || ''}`);
+    }
+    return m;
+  };
 
   if (level === 'easy') {
-    // Beginner Bot: mostly random legal moves, occasionally spots a free capture
+    // Beginner Bot: mostly random legal moves, gentle nudge away from previously losing moves
     if (Math.random() < 0.72) {
-      return legal[Math.floor(Math.random() * legal.length)];
+      const scoredRand = legal.map(m => ({ m, key: `${sqName(m.from)}${sqName(m.to)}${m.promo || ''}`, s: Math.random() * 10 }));
+      const adjusted = config ? aiMemory.applyPatternAvoidance(config, 'chess', posKey, scoredRand, 'easy', 1.8) : scoredRand;
+      return remember(adjusted[0].m);
     }
     const captures = legal.filter(m => m.capture);
     if (captures.length && Math.random() < 0.5) {
-      return captures[Math.floor(Math.random() * captures.length)];
+      return remember(captures[Math.floor(Math.random() * captures.length)]);
     }
-    const scored = legal.map(m => {
+    let scored = legal.map(m => {
       const prev = game.applyRaw(m);
       const base = evaluateBoard(game);
       game.undoRaw(m, prev);
       const jitter = (Math.random() - 0.5) * 900;
-      return { m, s: (maximizing ? base : -base) + jitter };
+      return { m, key: `${sqName(m.from)}${sqName(m.to)}${m.promo || ''}`, s: (maximizing ? base : -base) + jitter };
     }).sort((a, b) => b.s - a.s);
+    if (config) scored = aiMemory.applyPatternAvoidance(config, 'chess', posKey, scored, 'easy', 55);
     const pool = scored.slice(0, Math.min(Math.max(8, Math.ceil(scored.length * 0.55)), scored.length));
-    return pool[Math.floor(Math.random() * pool.length)].m;
+    return remember(pool[Math.floor(Math.random() * pool.length)].m);
   }
 
   if (level === 'medium') {
-    // Casual Bot: 1-ply lookahead with noticeable human-style noise & occasional slips
+    // Casual Bot: 1-ply lookahead with noticeable human-style noise & gentle learned adaptation
     if (Math.random() < 0.22) {
-      return legal[Math.floor(Math.random() * legal.length)];
+      const scoredRand = legal.map(m => ({ m, key: `${sqName(m.from)}${sqName(m.to)}${m.promo || ''}`, s: Math.random() * 10 }));
+      const adjusted = config ? aiMemory.applyPatternAvoidance(config, 'chess', posKey, scoredRand, 'medium', 2.5) : scoredRand;
+      return remember(adjusted[0].m);
     }
-    const scored = legal.map(m => {
+    let scored = legal.map(m => {
       const prev = game.applyRaw(m);
       const base = evaluateBoard(game);
       game.undoRaw(m, prev);
       const jitter = (Math.random() - 0.5) * 360;
-      return { m, s: (maximizing ? base : -base) + jitter };
+      return { m, key: `${sqName(m.from)}${sqName(m.to)}${m.promo || ''}`, s: (maximizing ? base : -base) + jitter };
     }).sort((a, b) => b.s - a.s);
+    if (config) scored = aiMemory.applyPatternAvoidance(config, 'chess', posKey, scored, 'medium', 75);
     const poolSize = Math.min(scored.length, Math.max(4, Math.ceil(scored.length * 0.3)));
     const pool = scored.slice(0, poolSize);
-    return pool[Math.floor(Math.random() * pool.length)].m;
+    return remember(pool[Math.floor(Math.random() * pool.length)].m);
   }
 
-  // Hard: 3-ply alpha-beta search with move ordering & piece-square tables
+  // Hard: 3-ply alpha-beta search with move ordering, piece-square tables, and strong blunder avoidance
   const depth = 2;
   legal.sort((a, b) => scoreMoveOrder(b) - scoreMoveOrder(a));
-  let bestVal = maximizing ? -Infinity : Infinity;
-  let bestMoves = [];
-
+  let scored = [];
   for (const m of legal) {
     const prev = game.applyRaw(m);
-    const val = searchAlphaBeta(game, depth, -Infinity, Infinity, !maximizing);
+    const rawVal = searchAlphaBeta(game, depth, -Infinity, Infinity, !maximizing);
     game.undoRaw(m, prev);
-    if (maximizing) {
-      if (val > bestVal + 4) { bestVal = val; bestMoves = [m]; }
-      else if (Math.abs(val - bestVal) <= 4) bestMoves.push(m);
-    } else {
-      if (val < bestVal - 4) { bestVal = val; bestMoves = [m]; }
-      else if (Math.abs(val - bestVal) <= 4) bestMoves.push(m);
-    }
+    const s = maximizing ? rawVal : -rawVal;
+    scored.push({ m, key: `${sqName(m.from)}${sqName(m.to)}${m.promo || ''}`, s });
   }
-  return bestMoves[Math.floor(Math.random() * bestMoves.length)] || legal[0];
+  scored.sort((a, b) => b.s - a.s);
+  if (config) scored = aiMemory.applyPatternAvoidance(config, 'chess', posKey, scored, 'hard', 140);
+  const bestVal = scored[0]?.s ?? 0;
+  const bestMoves = scored.filter(x => bestVal - x.s <= 4).map(x => x.m);
+  return remember(bestMoves[Math.floor(Math.random() * bestMoves.length)] || legal[0]);
 }
 
 // ============================================================
@@ -1494,6 +1509,17 @@ function recordChessResult(config, save, game) {
     bump(game.whiteId, game.whiteName, 'draws');
     bump(game.blackId, game.blackName, 'draws');
   }
+  if (game.aiColor && !game.aiRecorded) {
+    game.aiRecorded = true;
+    const outcome = game.winner === 'draw' || !game.winner
+      ? 'draw'
+      : (game.winner === game.aiColor ? 'win' : 'loss');
+    const ev = aiMemory.recordOutcome(config, save, 'chess', outcome, game.aiTrace || []);
+    if (ev.evolved && ev.notice) {
+      game.evolutionNotice = ev.notice;
+      game.commentary = `${game.commentary ? game.commentary + '\n' : ''}${ev.notice}`;
+    }
+  }
   save();
 }
 
@@ -1523,10 +1549,11 @@ function buildDiscordPayload(game, options = {}) {
     recentMoves.push(`${n}. ${game.history[i].san}${game.history[i + 1] ? ' ' + game.history[i + 1].san : ''}`);
   }
 
+  const evoWarn = game.aiColor && game.aiWarning ? `\n${game.aiWarning}` : '';
   const emb = new EmbedBuilder()
     .setColor(game.status !== 'active' ? 0x22c55e : game.isInCheck() ? 0xef4444 : 0x5865f2)
     .setTitle(`${game.mode === 'chess960' ? 'Chess960' : 'Chess'} · ${game.whiteName} vs ${game.blackName}`)
-    .setDescription(`${statusLine}\n${game.commentary || ''}`)
+    .setDescription(`${statusLine}\n${game.commentary || ''}${game.status === 'active' ? evoWarn : ''}`)
     .addFields(
       {
         name: 'Captures',
@@ -1678,8 +1705,14 @@ async function handleSlash(i, { config, save, trackCommand }) {
   }
 
   // If Bot AI plays White, make its opening move immediately
+  if (g.aiColor) {
+    g.aiWarning = aiMemory.getWarningLine(config, 'chess', g.aiLevel);
+    g.aiTrace = [];
+    g.aiRecorded = false;
+    g.evolutionNotice = '';
+  }
   if (g.aiColor === 'w') {
-    const aiMove = pickAiMove(g, g.aiLevel);
+    const aiMove = pickAiMove(g, g.aiLevel, config);
     if (aiMove) g.move(aiMove);
   }
 
@@ -1705,7 +1738,7 @@ async function applyMoveAndReply(interaction, game, moveObjOrText, { config, sav
 
   // Bot AI auto-reply
   if (game.status === 'active' && game.aiColor && game.turn === game.aiColor) {
-    const aiMove = pickAiMove(game, game.aiLevel);
+    const aiMove = pickAiMove(game, game.aiLevel, config);
     if (aiMove) game.move(aiMove);
   }
 
@@ -1766,11 +1799,17 @@ async function handleComponent(i, { config, save }) {
     game.whiteName = oldBlackName;
     game.blackId = oldWhiteId;
     game.blackName = oldWhiteName;
-    if (game.aiColor) game.aiColor = game.whiteId === 'ai' ? 'w' : 'b';
+    if (game.aiColor) {
+      game.aiColor = game.whiteId === 'ai' ? 'w' : 'b';
+      game.aiWarning = aiMemory.getWarningLine(config, 'chess', game.aiLevel);
+      game.aiTrace = [];
+      game.aiRecorded = false;
+      game.evolutionNotice = '';
+    }
     game.flip = game.aiColor === 'w';
     selectedPieceByGame.delete(game.id);
     if (game.aiColor === 'w') {
-      const aiMove = pickAiMove(game, game.aiLevel);
+      const aiMove = pickAiMove(game, game.aiLevel, config);
       if (aiMove) game.move(aiMove);
     }
     saveGames(config, save);

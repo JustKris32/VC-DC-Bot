@@ -2299,6 +2299,55 @@ async function handleContext(i, { config, save, trackCommand }) {
   return i.editReply(payload);
 }
 
+const LOADING_MESSAGES = {
+  cat: 'A random cat picture will appear in a bit 😺',
+  dog: 'Fetching a very good doggo in a bit 🐶',
+  shiba: 'Calling in a fluffy shiba right now 🐕',
+  fox: 'Spotting a sneaky fox in the wild 🦊',
+  duck: 'Waddling a fresh duck picture over 🦆',
+  catboy: 'Grabbing a fresh catboy image in a bit 🐾',
+  meme: 'Digging up a fresh meme for you 😂',
+  joke: 'Warming up a punchline 🎤',
+  dadjoke: 'Loading a peak dad joke 👓',
+  roast: 'Preheating the roast grill 🔥',
+  showerthought: 'Floating a late-night thought 🚿',
+  quote: 'Finding a solid quote ✨',
+  advice: 'Thinking up some questionable wisdom 🧭',
+  trivia: 'Preparing a trivia question 🧠',
+  fact: 'Checking the fun-fact vault 📚',
+  define: 'Flipping through the dictionary 📖',
+  slots: 'Spinning the reels... 🎰',
+  '8ball': 'Shaking the magic 8 ball 🎱',
+  magicconch: 'Consulting the Magic Conch 🐚',
+  coinflip: 'Flipping a coin in the air... 🪙',
+  dice: 'Rolling the dice... 🎲',
+  wheel: 'Spinning the prize wheel... 🎡',
+  teamgen: 'Shuffling players into fair teams... 🎲',
+  bracket: 'Drawing up tournament matchups... 🏆',
+  stickerinfo: 'Inspecting sticker and preparing PNG... 🖼️',
+  savedstickers: 'Opening the saved sticker vault... 🗂️',
+  emojiinfo: 'Pulling custom emoji details... 🔍',
+  password: 'Generating a secure password... 🔐',
+  hash: 'Computing checksum... 🔐',
+  base64: 'Converting Base64... 🔤',
+  caesar: 'Shifting letters... 🔐',
+  countdown: 'Counting down the seconds... ⏳',
+  tip: 'Crunching the bill split... 🧾',
+  bmi: 'Calculating BMI... 📏',
+  wordstats: 'Scanning your text... 📝',
+  rank: 'Building your completely unbiased tier list... 📊',
+  fortune: 'Cracking open a fortune cookie... 🥠',
+  excuse: 'Inventing a wildly convincing excuse... 🤷',
+  hottake: 'Grabbing a spicy hot take... 🌶️',
+  color: 'Mixing that color swatch... 🎨',
+  scramble: 'Scrambling a fresh word puzzle... 🔀',
+  timestamp: 'Building Discord timestamps... 🕒',
+};
+
+function getLoadingText(name) {
+  return LOADING_MESSAGES[name] || `Running /${name} — hang tight! ✨`;
+}
+
 async function handle(i, { config, save, snipes, lastStickers, trackCommand }) {
   const name = i.commandName;
   const nope = content => i.reply({ content, flags: MessageFlags.Ephemeral });
@@ -2389,6 +2438,8 @@ async function handle(i, { config, save, snipes, lastStickers, trackCommand }) {
 
   const ephemeral = Boolean(spec?.ephemeral);
   await i.deferReply(ephemeral ? { flags: MessageFlags.Ephemeral } : {});
+  const loadingText = getLoadingText(name);
+  await i.editReply({ content: loadingText, allowedMentions: { parse: [] } }).catch(() => {});
   const result = await executeLocal(name, args, {
     actor: i.user.displayName,
     config,
@@ -2445,4 +2496,5 @@ module.exports = {
   saveStickerToVault,
   fetchStickerPngBuffer,
   resolveSticker,
+  getLoadingText,
 };
