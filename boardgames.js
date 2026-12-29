@@ -268,8 +268,22 @@ function c4Search(board, depth, alpha, beta, curSide, aiSide) {
 function c4AiMove(g) {
   const cols = [3, 2, 4, 1, 5, 0, 6].filter(c => c4DropRow(g.board, c) >= 0);
   if (!cols.length) return null;
+  const opp = g.turn === 1 ? 2 : 1;
   if (g.aiLevel === 'easy') {
-    // Take immediate win, sometimes block, otherwise mostly random
+    // Mostly random; spots an immediate win only ~40% of the time
+    if (Math.random() < 0.4) {
+      for (const c of cols) {
+        const r = c4DropRow(g.board, c);
+        g.board[r * C4_W + c] = g.turn;
+        const w = c4FindWin(g.board);
+        g.board[r * C4_W + c] = 0;
+        if (w) return c;
+      }
+    }
+    return cols[Math.floor(Math.random() * cols.length)];
+  }
+  if (g.aiLevel === 'medium') {
+    // Casual: takes immediate wins, blocks obvious threats ~65% of the time, otherwise relaxed play
     for (const c of cols) {
       const r = c4DropRow(g.board, c);
       g.board[r * C4_W + c] = g.turn;
@@ -277,13 +291,28 @@ function c4AiMove(g) {
       g.board[r * C4_W + c] = 0;
       if (w) return c;
     }
-    return cols[Math.floor(Math.random() * cols.length)];
+    if (Math.random() < 0.65) {
+      for (const c of cols) {
+        const r = c4DropRow(g.board, c);
+        g.board[r * C4_W + c] = opp;
+        const w = c4FindWin(g.board);
+        g.board[r * C4_W + c] = 0;
+        if (w) return c;
+      }
+    }
+    // Slight preference for middle columns without deep lookahead
+    const weighted = [];
+    for (const c of cols) {
+      const w = Math.max(1, 4 - Math.abs(c - 3));
+      for (let i = 0; i < w; i++) weighted.push(c);
+    }
+    return weighted[Math.floor(Math.random() * weighted.length)];
   }
-  const depth = g.aiLevel === 'hard' ? 4 : 2;
+  // Hard: depth-4 alpha-beta search
+  const depth = 4;
   const board = [...g.board];
   let bestScore = -Infinity;
   let bestCols = [];
-  const opp = g.turn === 1 ? 2 : 1;
   for (const col of cols) {
     const r = c4DropRow(board, col);
     board[r * C4_W + col] = g.turn;
@@ -501,7 +530,18 @@ function ckAiMove(g) {
   const moves = ckLegal(g);
   if (!moves.length) return null;
   if (g.aiLevel === 'easy') return moves[Math.floor(Math.random() * moves.length)];
-  const depth = g.aiLevel === 'hard' ? 4 : 2;
+  if (g.aiLevel === 'medium') {
+    // Casual: shallow 1-ply eval with human noise, picking from top half
+    const scored = moves.map(m => {
+      const b2 = [...g.board];
+      ckApplyMove(b2, m);
+      return { m, s: ckEval(b2, g.turn) + (Math.random() - 0.5) * 180 };
+    }).sort((a, b) => b.s - a.s);
+    const pool = scored.slice(0, Math.max(2, Math.ceil(scored.length * 0.55)));
+    return pool[Math.floor(Math.random() * pool.length)].m;
+  }
+  // Hard: depth-4 alpha-beta search
+  const depth = 4;
   let best = -Infinity, pool = [];
   for (const m of moves) {
     const b2 = [...g.board];
@@ -655,18 +695,23 @@ function otAiMove(g) {
   const moves = otLegal(g.board, g.turn);
   if (!moves.length) return null;
   if (g.aiLevel === 'easy') return moves[Math.floor(Math.random() * moves.length)].sq;
+  if (g.aiLevel === 'medium') {
+    // Casual: prefers flipping more discs with generous randomness instead of strict corner theory
+    const scored = moves.map(m => ({ sq: m.sq, s: m.flips.length * 4 + (Math.random() - 0.5) * 28 }))
+      .sort((a, b) => b.s - a.s);
+    const pool = scored.slice(0, Math.max(2, Math.ceil(scored.length * 0.6)));
+    return pool[Math.floor(Math.random() * pool.length)].sq;
+  }
+  // Hard: positional weights + mobility + avoid gifting corners
   const opp = g.turn === 1 ? 2 : 1;
   let best = -Infinity, pick = moves[0].sq;
   for (const m of moves) {
     const b2 = [...g.board];
     b2[m.sq] = g.turn;
     for (const f of m.flips) b2[f] = g.turn;
-    let score = OT_WEIGHTS[m.sq] + m.flips.length * 2;
-    if (g.aiLevel === 'hard') {
-      const oppM = otLegal(b2, opp);
-      score -= oppM.length * 8;
-      if (oppM.some(om => om.sq === 0 || om.sq === 7 || om.sq === 56 || om.sq === 63)) score -= 120;
-    }
+    const oppM = otLegal(b2, opp);
+    let score = OT_WEIGHTS[m.sq] + m.flips.length * 2 - oppM.length * 8;
+    if (oppM.some(om => om.sq === 0 || om.sq === 7 || om.sq === 56 || om.sq === 63)) score -= 120;
     score += Math.random() * 4;
     if (score > best) { best = score; pick = m.sq; }
   }
@@ -751,7 +796,18 @@ function tttAiMove(g) {
   const open = g.board.map((v, i) => (v === 0 ? i : -1)).filter(i => i >= 0);
   if (!open.length) return null;
   if (g.aiLevel === 'easy') return open[Math.floor(Math.random() * open.length)];
-  if (g.aiLevel === 'medium' && Math.random() < 0.35) return open[Math.floor(Math.random() * open.length)];
+  if (g.aiLevel === 'medium') {
+    // Casual: usually takes an instant win, otherwise plays randomly ~70% of the time
+    if (Math.random() < 0.8) {
+      for (const i of open) {
+        g.board[i] = g.turn;
+        const w = tttFindWin(g.board);
+        g.board[i] = 0;
+        if (w) return i;
+      }
+    }
+    if (Math.random() < 0.7) return open[Math.floor(Math.random() * open.length)];
+  }
   let best = -Infinity, picks = [];
   for (const i of open) {
     g.board[i] = g.turn;

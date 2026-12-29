@@ -1361,19 +1361,44 @@ function pickAiMove(game, level = 'medium') {
   const maximizing = game.turn === 'w';
 
   if (level === 'easy') {
-    // Chill Bot: scores shallowly and sometimes picks a fun suboptimal move
+    // Beginner Bot: mostly random legal moves, occasionally spots a free capture
+    if (Math.random() < 0.72) {
+      return legal[Math.floor(Math.random() * legal.length)];
+    }
+    const captures = legal.filter(m => m.capture);
+    if (captures.length && Math.random() < 0.5) {
+      return captures[Math.floor(Math.random() * captures.length)];
+    }
     const scored = legal.map(m => {
       const prev = game.applyRaw(m);
       const base = evaluateBoard(game);
       game.undoRaw(m, prev);
-      const jitter = (Math.random() - 0.5) * 380;
+      const jitter = (Math.random() - 0.5) * 900;
       return { m, s: (maximizing ? base : -base) + jitter };
     }).sort((a, b) => b.s - a.s);
-    const pool = scored.slice(0, Math.min(4, scored.length));
+    const pool = scored.slice(0, Math.min(Math.max(8, Math.ceil(scored.length * 0.55)), scored.length));
     return pool[Math.floor(Math.random() * pool.length)].m;
   }
 
-  const depth = level === 'hard' ? 2 : 1; // +1 ply inside loop = 3-ply (hard) / 2-ply (medium)
+  if (level === 'medium') {
+    // Casual Bot: 1-ply lookahead with noticeable human-style noise & occasional slips
+    if (Math.random() < 0.22) {
+      return legal[Math.floor(Math.random() * legal.length)];
+    }
+    const scored = legal.map(m => {
+      const prev = game.applyRaw(m);
+      const base = evaluateBoard(game);
+      game.undoRaw(m, prev);
+      const jitter = (Math.random() - 0.5) * 360;
+      return { m, s: (maximizing ? base : -base) + jitter };
+    }).sort((a, b) => b.s - a.s);
+    const poolSize = Math.min(scored.length, Math.max(4, Math.ceil(scored.length * 0.3)));
+    const pool = scored.slice(0, poolSize);
+    return pool[Math.floor(Math.random() * pool.length)].m;
+  }
+
+  // Hard: 3-ply alpha-beta search with move ordering & piece-square tables
+  const depth = 2;
   legal.sort((a, b) => scoreMoveOrder(b) - scoreMoveOrder(a));
   let bestVal = maximizing ? -Infinity : Infinity;
   let bestMoves = [];
