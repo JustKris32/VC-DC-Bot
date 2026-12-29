@@ -157,7 +157,7 @@ const commands = [
   command('inbox', 'Also copy messages sent to the bot into a channel')
     .addChannelOption(textChannel),
   command('autoreact', 'React to messages automatically')
-    .addStringOption(o => o.setName('emoji').setDescription('Leave all empty to remove every rule'))
+    .addStringOption(o => o.setName('emoji').setDescription('Unicode, custom :name:, <:name:id>, or ID (leave empty to clear all)'))
     .addStringOption(o => o.setName('word').setDescription('Only messages containing this').setMaxLength(50))
     .addChannelOption(o => o.setName('channel').setDescription('Only in this channel').addChannelTypes(ChannelType.GuildText)),
   ...fun.commands,
@@ -415,7 +415,13 @@ client.on(Events.InteractionCreate, async i => {
       save();
       return i.editReply('All auto react rules removed.');
     }
-    return i.editReply(addReact(i.guildId, emoji, word, channelId) || 'Auto react added.');
+    const err = addReact(i.guildId, emoji, word, channelId);
+    if (err) return i.editReply(err);
+    const resolved = resolveReactEmoji(i.guild, emoji);
+    const shown = resolved.emojiId
+      ? `<${resolved.animated ? 'a' : ''}:${resolved.emojiName || 'emoji'}:${resolved.emojiId}>`
+      : resolved.emoji;
+    return i.editReply(`Auto react added: ${shown}`);
   }
   if (name === 'join') {
     const channel = i.options.getChannel('channel', true);
@@ -477,13 +483,103 @@ client.on(Events.InteractionCreate, async i => {
   }
 });
 
+function findCustomEmoji(guild, { id, name }) {
+  if (id) {
+    return guild?.emojis?.cache?.get(id) || client.emojis?.cache?.get(id) || null;
+  }
+  if (!name) return null;
+  const lower = String(name).toLowerCase();
+  const inGuild = guild?.emojis?.cache?.find(e => e.name?.toLowerCase() === lower);
+  if (inGuild) return inGuild;
+  return client.emojis?.cache?.find(e => e.name?.toLowerCase() === lower) || null;
+}
+
+function resolveReactEmoji(guild, rawInput) {
+  const raw = String(rawInput || '').trim();
+  if (!raw) return { error: 'Type an emoji first.' };
+
+  // Full Discord custom emoji markup: <:name:id> or <a:name:id>
+  const markup = raw.match(/^<(a?):([a-zA-Z0-9_~]{1,64}):(\d{15,22})>$/);
+  if (markup) {
+    const [, animFlag, rawName, id] = markup;
+    const cached = findCustomEmoji(guild, { id });
+    const name = cached?.name || rawName;
+    const animated = animFlag === 'a' || Boolean(cached?.animated);
+    return { emoji: `${name}:${id}`, emojiId: id, emojiName: name, animated };
+  }
+
+  // Short custom emoji format: name:id
+  const pair = raw.match(/^([a-zA-Z0-9_~]{1,64}):(\d{15,22})$/);
+  if (pair) {
+    const [, rawName, id] = pair;
+    const cached = findCustomEmoji(guild, { id });
+    const name = cached?.name || rawName;
+    const animated = Boolean(cached?.animated);
+    return { emoji: `${name}:${id}`, emojiId: id, emojiName: name, animated };
+  }
+
+  // Bare numeric emoji ID
+  if (/^\d{15,22}$/.test(raw)) {
+    const cached = findCustomEmoji(guild, { id: raw });
+    if (cached) {
+      return { emoji: `${cached.name}:${cached.id}`, emojiId: cached.id, emojiName: cached.name, animated: Boolean(cached.animated) };
+    }
+    return { emoji: raw, emojiId: raw, emojiName: '', animated: false };
+  }
+
+  // Shortcode format: :emoji_name:
+  const code = raw.match(/^:([a-zA-Z0-9_~]{1,64}):$/);
+  if (code) {
+    const found = findCustomEmoji(guild, { name: code[1] });
+    if (found) {
+      return { emoji: `${found.name}:${found.id}`, emojiId: found.id, emojiName: found.name, animated: Boolean(found.animated) };
+    }
+    return { error: `Custom emoji ":${code[1]}:" was not found. Pick one from the server emoji list or paste <:name:id>.` };
+  }
+
+  // Bare ASCII emoji name (not a unicode emoji)
+  if (/^[a-zA-Z0-9_~]{2,64}$/.test(raw)) {
+    const found = findCustomEmoji(guild, { name: raw });
+    if (found) {
+      return { emoji: `${found.name}:${found.id}`, emojiId: found.id, emojiName: found.name, animated: Boolean(found.animated) };
+    }
+    return { error: `Custom emoji "${raw}" was not found. Pick a server emoji, type a Unicode emoji (like 🔥), or paste <:name:id>.` };
+  }
+
+  return { emoji: raw.slice(0, 60), emojiId: null, emojiName: null, animated: false };
+}
+
+function decorateAutoReact(rule, guild) {
+  const resolved = resolveReactEmoji(guild, rule.emoji);
+  const emojiId = resolved.emojiId || rule.emojiId || null;
+  const cached = emojiId ? findCustomEmoji(guild, { id: emojiId }) : null;
+  const animated = Boolean(resolved.animated || rule.animated || cached?.animated);
+  const emojiName = cached?.name || resolved.emojiName || rule.emojiName || '';
+  const emojiUrl = emojiId
+    ? (cached?.imageURL?.({ size: 64 }) || `https://cdn.discordapp.com/emojis/${emojiId}.${animated ? 'gif' : 'png'}?size=64&quality=lossless`)
+    : '';
+  return {
+    ...rule,
+    channel: guild?.channels?.cache?.get(rule.channelId)?.name || '',
+    emojiId,
+    emojiName,
+    animated,
+    emojiUrl,
+    emojiLabel: emojiId ? `:${emojiName || emojiId}:` : rule.emoji,
+  };
+}
+
 function addReact(guildId, emoji, word, channelId) {
   const s = settings(guildId);
   s.autoreacts ||= [];
   if (s.autoreacts.length >= 20) return 'Maximum 20 auto react rules.';
+  const guild = client.guilds.cache.get(guildId);
+  const resolved = resolveReactEmoji(guild, emoji);
+  if (resolved.error) return resolved.error;
   s.autoreacts.push({
     id: crypto.randomUUID(),
-    emoji: String(emoji).trim().slice(0, 60),
+    emoji: resolved.emoji,
+    ...(resolved.emojiId ? { emojiId: resolved.emojiId, emojiName: resolved.emojiName || '', animated: Boolean(resolved.animated) } : {}),
     word: String(word || '').trim().toLowerCase().slice(0, 50),
     channelId: channelId || '',
   });
@@ -551,7 +647,11 @@ client.on(Events.MessageCreate, async message => {
   for (const rule of (isOwner ? [] : settings(guild.id).autoreacts || [])) {
     if (rule.channelId && rule.channelId !== message.channelId) continue;
     if (rule.word && !content.includes(rule.word)) continue;
-    await message.react(rule.emoji).catch(err => log(`Auto react failed: ${err.message}`, 'error'));
+    const resolved = resolveReactEmoji(guild, rule.emoji);
+    const targetEmoji = resolved.emojiId
+      ? (findCustomEmoji(guild, { id: resolved.emojiId }) || resolved.emojiId)
+      : resolved.emoji;
+    await message.react(targetEmoji).catch(err => log(`Auto react failed (${resolved.emojiLabel || rule.emoji}): ${err.message}`, 'error'));
   }
 
   // AFK return & mention notices
@@ -766,13 +866,20 @@ const status = () => {
         current: (getVoiceConnection(g.id) && g.members.me?.voice.channelId) || null,
         voice: channelsOf(g, ChannelType.GuildVoice),
         text: channelsOf(g, ChannelType.GuildText),
-        emojis: (g.emojis?.cache.map(e => ({ key: `${e.name}:${e.id}`, label: `:${e.name}:`, url: e.imageURL({ size: 32 }) })) || []).slice(0, 30),
+        emojis: (g.emojis?.cache.map(e => ({
+          id: e.id,
+          name: e.name,
+          animated: Boolean(e.animated),
+          key: `${e.name}:${e.id}`,
+          label: `:${e.name}:`,
+          url: e.imageURL({ size: 64 }),
+        })) || []).slice(0, 250),
         members: getVoiceConnection(g.id)
           ? [...(g.members.me?.voice.channel?.members.values() || [])]
             .filter(m => m.id !== client.user.id).map(m => m.displayName)
           : [],
         stickers: (g.stickers?.cache.map(x => ({ id: x.id, name: x.name, url: x.url, image: x.format !== 3 })) || []),
-        autoreacts: (s.autoreacts || []).map(r => ({ ...r, channel: g.channels.cache.get(r.channelId)?.name || '' })),
+        autoreacts: (s.autoreacts || []).map(r => decorateAutoReact(r, g)),
         customCommands: s.customCommands || [],
         presets: s.presets || [],
         queue: (s.queue || []).map(m => ({ ...m, channel: g.channels.cache.get(m.channelId)?.name || 'deleted' })),

@@ -649,6 +649,51 @@
   }
   .stickers img { width: 100%; display: block; border-radius: 4px; }
 
+  .emoji-picker-box {
+    margin-top: 8px;
+    padding: 8px;
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .emoji-picker-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(38px, 1fr));
+    gap: 6px;
+    max-height: 152px;
+    overflow-y: auto;
+    margin-top: 6px;
+  }
+  .emoji-pick-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 38px;
+    padding: 4px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    cursor: pointer;
+    transition: border-color 150ms, background 150ms;
+  }
+  .emoji-pick-btn:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+  .emoji-pick-btn.selected { border-color: var(--accent); background: rgba(88, 101, 242, 0.22); }
+  .emoji-pick-btn img { width: 24px; height: 24px; object-fit: contain; display: block; }
+  .ar-emoji-inline {
+    width: 20px;
+    height: 20px;
+    object-fit: contain;
+    vertical-align: middle;
+    margin-right: 6px;
+    flex-shrink: 0;
+  }
+  .ar-rule-title {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-wrap: wrap;
+  }
+
   .sticker-lookup-layout {
     display: grid;
     grid-template-columns: 168px minmax(0, 1fr);
@@ -1645,7 +1690,12 @@ function makeServerViews(id) {
     ccResponse: el('textarea', { rows: 2, maxLength: 1000, placeholder: 'Hey {user}, check out #rules!' }),
     ccExact: el('input', { type: 'checkbox', checked: true }),
     ccList: el('div', { className: 'list-stack' }),
-    arEmoji: el('input', { type: 'text', placeholder: '🔥' }),
+    arEmoji: el('input', { type: 'text', placeholder: '🔥, :name:, or <:name:id>' }),
+    arEmojiFilter: el('input', { type: 'search', placeholder: 'Filter server emojis...', style: 'margin-top:0;min-height:34px;padding:6px 10px;font-size:12px;' }),
+    arEmojiGrid: el('div', { className: 'emoji-picker-grid' }),
+    arEmojiBox: el('div', { className: 'emoji-picker-box', hidden: true }),
+    arEmojiPicked: el('div', { className: 'cmd-meta', style: 'margin-top:6px;display:flex;align-items:center;gap:6px;', hidden: true }),
+    arEmojis: [],
     arWord: el('input', { type: 'text', placeholder: 'Any message' }),
     arWhere: edited(el('select')),
     arList: el('div', { className: 'list-stack' }),
@@ -1755,6 +1805,61 @@ function makeServerViews(id) {
   $('msgServers').append(el('div', { className: 'grid-2', style: 'margin-bottom:16px;' }, plainPanel, embedPanel), listsPanel);
 
   // Automation panel
+  const syncArPicked = () => {
+    const val = (v.arEmoji.value || '').trim();
+    const hit = (v.arEmojis || []).find(e => e.key === val || e.id === val || e.label.toLowerCase() === val.toLowerCase() || `<${e.animated ? 'a' : ''}:${e.name}:${e.id}>` === val);
+    if (hit && safeUrl(hit.url)) {
+      v.arEmojiPicked.hidden = false;
+      v.arEmojiPicked.replaceChildren(
+        el('img', { className: 'ar-emoji-inline', style: 'margin-right:0;', src: safeUrl(hit.url), alt: hit.label, referrerPolicy: 'no-referrer' }),
+        el('span', { textContent: `Selected server emoji ${hit.label}` })
+      );
+    } else {
+      v.arEmojiPicked.hidden = true;
+      v.arEmojiPicked.replaceChildren();
+    }
+    for (const btn of v.arEmojiGrid.children) {
+      btn.classList.toggle('selected', Boolean(hit && btn.dataset.key === hit.key));
+    }
+  };
+  v.drawArEmojis = emojis => {
+    v.arEmojis = emojis || [];
+    const q = (v.arEmojiFilter.value || '').toLowerCase().trim();
+    const list = q ? v.arEmojis.filter(e => e.name.toLowerCase().includes(q) || e.label.toLowerCase().includes(q)) : v.arEmojis;
+    const key = JSON.stringify([q, v.arEmojis.map(e => e.id)]);
+    v.arEmojiBox.hidden = !v.arEmojis.length;
+    v.arEmojiFilter.hidden = v.arEmojis.length <= 12;
+    if (v.arEmojiGrid.dataset.key !== key) {
+      v.arEmojiGrid.dataset.key = key;
+      if (!list.length) {
+        v.arEmojiGrid.replaceChildren(el('span', { className: 'cmd-meta', style: 'grid-column:1 / -1;padding:6px 2px;', textContent: 'No matching server emojis.' }));
+      } else {
+        v.arEmojiGrid.replaceChildren(...list.map(e => {
+          const url = safeUrl(e.url);
+          const btn = el('button', {
+            type: 'button',
+            className: 'emoji-pick-btn',
+            dataset: { key: e.key },
+            title: e.label + (e.animated ? ' (animated)' : ''),
+            onclick: () => { v.arEmoji.value = e.key; syncArPicked(); },
+          });
+          if (url) {
+            const img = el('img', { src: url, alt: e.label, loading: 'lazy', referrerPolicy: 'no-referrer' });
+            img.onerror = () => btn.replaceChildren(el('span', { className: 'cmd-meta', textContent: e.name.slice(0, 2) }));
+            btn.append(img);
+          } else {
+            btn.textContent = e.name.slice(0, 2);
+          }
+          return btn;
+        }));
+      }
+    }
+    syncArPicked();
+  };
+  v.arEmoji.oninput = syncArPicked;
+  v.arEmojiFilter.oninput = () => v.drawArEmojis(v.arEmojis);
+  v.arEmojiBox.append(v.arEmojiFilter, v.arEmojiGrid);
+
   $('autoServers').append(el('div', { className: 'grid-2', style: 'margin-bottom:16px;' },
     panelWithTitle(
       el('p', { className: 'sub', textContent: 'Custom auto-reply commands. Use {user} and {server} placeholders.' }),
@@ -1772,13 +1877,19 @@ function makeServerViews(id) {
     ),
     el('div', { className: 'panel' },
       el('h2', { textContent: 'Auto-React Rules' }),
-      el('p', { className: 'sub', textContent: 'Automatically react with an emoji when messages match.' }),
+      el('p', { className: 'sub', textContent: 'Automatically react with a Unicode or custom server emoji when messages match.' }),
       v.arList,
-      field('Emoji', v.arEmoji),
+      field('Emoji (Unicode, :name:, <:name:id>, or pick below)', v.arEmoji),
+      v.arEmojiPicked,
+      v.arEmojiBox,
       field('Only if message contains', v.arWord),
       field('Only in channel', v.arWhere),
       el('div', { className: 'btn-row' },
-        el('button', { type: 'button', className: 'btn', textContent: 'Add rule', onclick: () => act('autoreact', { guildId: id, emoji: v.arEmoji.value, word: v.arWord.value, channelId: v.arWhere.value }, 'Rule added') }),
+        el('button', { type: 'button', className: 'btn', textContent: 'Add rule', onclick: async () => {
+          if (await act('autoreact', { guildId: id, emoji: v.arEmoji.value, word: v.arWord.value, channelId: v.arWhere.value }, 'Rule added')) {
+            v.arEmoji.value = ''; v.arWord.value = ''; syncArPicked();
+          }
+        } }),
         el('button', { type: 'button', className: 'btn danger sm', textContent: 'Remove all', onclick: async () => {
           if (await askConfirm('Remove all auto-react rules?', 'This clears every reaction rule for this server.', 'Remove all', true)) {
             act('autoreact', { guildId: id, clear: true }, 'Cleared rules');
@@ -2230,7 +2341,8 @@ function render(d) {
     fillInput(v.joinAt, g.settings.joinAt);
     fillInput(v.leaveAt, g.settings.leaveAt);
 
-    v.chat.emojis = g.emojis;
+    v.chat.emojis = (g.emojis || []).slice(0, 30);
+    v.drawArEmojis(g.emojis || []);
     if (!v.chat.channel.options.length) fillSelect(v.chat.channel, '', g.text);
     v.chat.drawStickers(g.stickers || []);
 
@@ -2270,14 +2382,25 @@ function render(d) {
         el('button', { type: 'button', className: 'btn danger sm', textContent: 'Delete', onclick: () => act('custom-command', { guildId: g.id, remove: cc.id }, 'Removed') })
       ), 'No custom commands yet.');
 
-    renderList(v.arList, g.autoreacts || [], r =>
-      el('div', { className: 'list-row' },
+    renderList(v.arList, g.autoreacts || [], r => {
+      const title = el('p', { className: 'list-title ar-rule-title' });
+      const eUrl = safeUrl(r.emojiUrl);
+      if (eUrl) {
+        const img = el('img', { className: 'ar-emoji-inline', src: eUrl, alt: r.emojiLabel || r.emoji, referrerPolicy: 'no-referrer' });
+        img.onerror = () => img.replaceWith(el('span', { textContent: (r.emojiLabel || r.emoji) + ' ' }));
+        title.append(img, el('span', { style: 'font-family:var(--font-mono);font-size:12px;color:var(--muted);margin-right:6px;', textContent: r.emojiLabel || r.emoji }));
+      } else {
+        title.append(el('span', { style: 'margin-right:6px;', textContent: r.emoji }));
+      }
+      title.append(el('span', { textContent: r.word ? `"${r.word}"` : 'any message' }));
+      return el('div', { className: 'list-row' },
         el('div', { className: 'list-main' },
-          el('p', { className: 'list-title', textContent: `${r.emoji}  ${r.word ? `"${r.word}"` : 'any message'}` }),
+          title,
           el('div', { className: 'list-meta', textContent: r.channel ? `#${r.channel}` : 'Every channel' })
         ),
         el('button', { type: 'button', className: 'btn danger sm', textContent: 'Delete', onclick: () => act('autoreact', { guildId: g.id, remove: r.id }, 'Removed') })
-      ), 'No auto-react rules yet.');
+      );
+    }, 'No auto-react rules yet.');
   }
 }
 
