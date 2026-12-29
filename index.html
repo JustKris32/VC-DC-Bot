@@ -649,6 +649,92 @@
   }
   .stickers img { width: 100%; display: block; border-radius: 4px; }
 
+  .sticker-lookup-layout {
+    display: grid;
+    grid-template-columns: 168px minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .sticker-preview-box {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background-color: #161b26;
+    background-image:
+      linear-gradient(45deg, rgba(148, 163, 184, 0.08) 25%, transparent 25%),
+      linear-gradient(-45deg, rgba(148, 163, 184, 0.08) 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, rgba(148, 163, 184, 0.08) 75%),
+      linear-gradient(-45deg, transparent 75%, rgba(148, 163, 184, 0.08) 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    padding: 10px;
+    overflow: hidden;
+  }
+  .sticker-preview-box img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .sticker-vault-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 12px;
+    margin-top: 14px;
+  }
+  .sticker-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .sticker-card .sticker-preview-box {
+    aspect-ratio: auto;
+    height: 132px;
+  }
+  .sticker-card-name {
+    font-weight: 600;
+    font-size: 13px;
+    word-break: break-word;
+    margin: 0;
+  }
+  .sticker-card-meta {
+    font-size: 11px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+    word-break: break-all;
+  }
+  .sticker-card .btn-row {
+    margin-top: auto;
+    gap: 6px;
+  }
+  .sticker-chat-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+    align-items: center;
+  }
+  .sticker-chat-actions a.chip-btn {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+    color: var(--text);
+  }
+  @media (max-width: 640px) {
+    .sticker-lookup-layout { grid-template-columns: 1fr; }
+    .sticker-lookup-layout .sticker-preview-box { max-width: 180px; }
+  }
+
   /* Logs */
   .log-box {
     max-height: 440px;
@@ -874,6 +960,55 @@
         </div>
       </section>
 
+      <!-- STICKERS & PNG VAULT -->
+      <section data-page="stickers" hidden>
+        <div class="page-head">
+          <div>
+            <h1>Stickers & PNG Vault</h1>
+            <p>Inspect any Discord sticker by ID or server name, convert it to a static 512px PNG, save favorites to the vault, and repost them anytime.</p>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Inspect & Convert Sticker</h2>
+          <p class="sub">Paste a numeric Discord sticker ID (15–22 digits), pick a server sticker, or right-click any message in Discord and choose Apps → Sticker Info.</p>
+          <div class="row-2" style="grid-template-columns: minmax(0,1.4fr) minmax(0,1fr) auto; align-items: end; margin-top: 12px;">
+            <label class="field" style="margin-top:0;">Sticker ID or name
+              <input type="text" id="stickerQuery" maxlength="64" placeholder="e.g. 781291131828699156">
+            </label>
+            <label class="field" style="margin-top:0;">Pick from server stickers
+              <select id="stickerPick"><option value="">No server stickers loaded</option></select>
+            </label>
+            <button type="button" class="btn" id="stickerLookupBtn">Inspect PNG</button>
+          </div>
+          <div class="result-box" id="stickerLookupBox" hidden></div>
+        </div>
+
+        <div class="panel">
+          <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h2 id="vaultHeading">Saved Sticker Vault</h2>
+              <p class="sub">Stickers saved from Discord or the inspector above are stored permanently for quick PNG download and reposting.</p>
+            </div>
+          </div>
+          <div class="row-2" style="margin-top:12px;max-width:520px;">
+            <label class="field" style="margin-top:0;">Send target server
+              <select id="stickerGuild"></select>
+            </label>
+            <label class="field" style="margin-top:0;">Send target channel
+              <select id="stickerChannel"></select>
+            </label>
+          </div>
+          <div id="stickerVaultGrid"></div>
+        </div>
+
+        <div class="panel">
+          <h2>Server Stickers</h2>
+          <p class="sub">Quick-save or download PNGs from connected Discord servers.</p>
+          <div id="serverStickersGrid"></div>
+        </div>
+      </section>
+
       <!-- CHAT -->
       <section data-page="chat" hidden>
         <div class="page-head">
@@ -1012,6 +1147,7 @@ const $ = id => document.getElementById(id);
 const NAV_ITEMS = [
   ['home', 'Overview'],
   ['cmd', 'Commands'],
+  ['stickers', 'Stickers'],
   ['chat', 'Chat'],
   ['msg', 'Compose'],
   ['auto', 'Automation'],
@@ -1069,6 +1205,22 @@ function safeUrl(raw) {
     const u = new URL(String(raw || ''));
     return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : '';
   } catch { return ''; }
+}
+
+function safeDownloadUrl(raw) {
+  const s = String(raw || '').trim();
+  if (s.startsWith('/api/sticker/png?')) return s;
+  return safeUrl(s);
+}
+
+function stickerDownloadName(name) {
+  return (String(name || 'sticker').toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || 'sticker') + '.png';
+}
+
+function buildStickerDownloadUrl(id, name) {
+  const cleanId = String(id || '').trim();
+  if (!/^\d{15,22}$/.test(cleanId)) return '';
+  return `/api/sticker/png?id=${encodeURIComponent(cleanId)}&name=${encodeURIComponent(stickerDownloadName(name).replace(/\.png$/, ''))}`;
 }
 
 function toast(text, isErr = false) {
@@ -1200,7 +1352,28 @@ function renderResultCard(box, result, onRetry, onSend) {
     extras.push(el('a', { href: linkHref, target: '_blank', rel: 'noopener noreferrer', style: 'display:inline-block;margin-top:8px;color:#38bdf8;font-size:12px;', textContent: 'Open source post' }));
   }
 
+  const dlHref = safeDownloadUrl(result.downloadUrl);
+  const stickerInfo = result.sticker && /^\d{15,22}$/.test(String(result.sticker.id || '')) ? result.sticker : null;
+  const alreadySaved = stickerInfo && (state.savedStickers || []).some(s => s.id === stickerInfo.id);
+
   const actions = el('div', { className: 'btn-row' },
+    dlHref ? el('a', {
+      className: 'btn sm',
+      href: dlHref,
+      download: stickerDownloadName(stickerInfo?.name || 'sticker'),
+      textContent: 'Download PNG',
+    }) : null,
+    stickerInfo ? el('button', {
+      type: 'button',
+      className: 'btn secondary sm',
+      textContent: alreadySaved ? 'Saved in Vault' : 'Save to Vault',
+      onclick: async e => {
+        const btn = e.currentTarget;
+        if (await act('stickers/save', { id: stickerInfo.id, name: stickerInfo.name, guildId: stickerInfo.guildId || $('cmdGuild').value || undefined }, 'Saved to sticker vault')) {
+          btn.textContent = 'Saved in Vault';
+        }
+      },
+    }) : null,
     el('button', { type: 'button', className: 'btn secondary sm', textContent: 'Copy text', onclick: () => copyText(result.text || mainText) }),
     onRetry ? el('button', { type: 'button', className: 'btn secondary sm', textContent: 'Run again', onclick: onRetry }) : null,
     onSend && state.online ? el('button', { type: 'button', className: 'btn sm', textContent: 'Send to Discord', onclick: onSend }) : null
@@ -1820,6 +1993,34 @@ function drawChat(c) {
       body.append(file.image
         ? el('img', { className: 'pic', src: url, alt: file.name, referrerPolicy: 'no-referrer' })
         : el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', textContent: file.name }));
+      if (file.stickerId) {
+        const sName = file.stickerName || 'sticker';
+        const dl = file.format !== 3 ? buildStickerDownloadUrl(file.stickerId, sName) : '';
+        const isSaved = (state.savedStickers || []).some(s => s.id === file.stickerId);
+        const sBar = el('div', { className: 'sticker-chat-actions' });
+        if (dl) {
+          sBar.append(el('a', {
+            className: 'chip-btn',
+            href: dl,
+            download: stickerDownloadName(sName),
+            textContent: 'Download PNG',
+          }));
+        } else {
+          sBar.append(el('span', { className: 'cmd-meta', textContent: 'Lottie vector sticker (no PNG export)' }));
+        }
+        sBar.append(el('button', {
+          type: 'button',
+          className: 'chip-btn',
+          textContent: isSaved ? 'Saved' : 'Save to Vault',
+          onclick: async e => {
+            const btn = e.currentTarget;
+            if (await act('stickers/save', { id: file.stickerId, name: sName, guildId: c.guildId }, 'Saved to sticker vault')) {
+              btn.textContent = 'Saved';
+            }
+          },
+        }));
+        body.append(sBar);
+      }
     }
     if (m.reactions?.length) {
       body.append(el('div', { className: 'chips' }, ...m.reactions.map(r =>
@@ -1917,6 +2118,7 @@ function render(d) {
   renderQuickGrid();
   renderCmdTargets();
   renderCmdGrid();
+  renderStickersPage(d);
   const pinnedNow = (d.favorites || []).includes(selectedCmd);
   $('runnerPin').textContent = pinnedNow ? 'Unpin' : 'Pin';
   $('runnerSend').disabled = !d.online || !$('cmdChannel').value;
@@ -2108,6 +2310,249 @@ $('logSearch').oninput = renderLogs;
 $('copyLogs').onclick = () => copyText((state.logs || []).map(l => typeof l === 'string' ? l : `${l.time} [${l.level}] ${l.text}`).join('\n'));
 $('clearLogs').onclick = async () => { if (await askConfirm('Clear logs?', 'Remove all recent entries from memory.', 'Clear', true)) act('logs/clear', {}, 'Logs cleared'); };
 $('clearAllAfk').onclick = async () => { if (await askConfirm('Clear all AFK users?', 'Everyone will be unmarked as away.', 'Clear all', true)) act('afk/clear', { all: true }, 'Cleared all AFK'); };
+
+// Stickers & PNG Vault
+let lastLookedUpSticker = null;
+
+function renderStickerTargets() {
+  const gs = state.guilds || [];
+  const gSel = $('stickerGuild');
+  const cSel = $('stickerChannel');
+  const prevG = gSel.value;
+  const gKey = gs.map(g => g.id + ':' + g.name).join('|');
+  if (gSel.dataset.key !== gKey) {
+    gSel.dataset.key = gKey;
+    gSel.replaceChildren(...(gs.length ? gs.map(g => new Option(g.name, g.id)) : [new Option('No server connected', '')]));
+    if (gs.some(g => g.id === prevG)) gSel.value = prevG;
+  }
+  const guild = gs.find(g => g.id === gSel.value) || gs[0];
+  const prevC = cSel.value;
+  const cKey = (guild?.text || []).map(c => c.id + ':' + c.name).join('|');
+  if (cSel.dataset.key !== cKey) {
+    cSel.dataset.key = cKey;
+    cSel.replaceChildren(...(guild?.text?.length ? guild.text.map(c => new Option('#' + c.name, c.id)) : [new Option('No channel available', '')]));
+    if (guild?.text?.some(c => c.id === prevC)) cSel.value = prevC;
+  }
+}
+
+function renderStickerLookupResult(data) {
+  const box = $('stickerLookupBox');
+  box.hidden = false;
+  if (!data || !data.sticker) {
+    box.replaceChildren(el('p', { className: 'sub', style: 'color:#fca5a5;', textContent: 'Sticker not found. Try pasting a valid 15–22 digit Discord sticker ID.' }));
+    return;
+  }
+  const s = data.sticker;
+  lastLookedUpSticker = s;
+  const dlHref = safeDownloadUrl(data.downloadUrl || (s.isLottie ? '' : buildStickerDownloadUrl(s.id, s.name)));
+  const previewSrc = safeDownloadUrl(dlHref || s.pngUrl);
+  const previewBox = el('div', { className: 'sticker-preview-box' });
+  if (s.isLottie || !previewSrc) {
+    previewBox.append(el('span', { className: 'cmd-meta', style: 'text-align:center;', textContent: 'Lottie JSON (no PNG)' }));
+  } else {
+    const img = el('img', { src: previewSrc, alt: s.name, referrerPolicy: 'no-referrer' });
+    img.onerror = () => {
+      previewBox.replaceChildren(el('span', { className: 'cmd-meta', style: 'text-align:center;', textContent: 'PNG not found on Discord CDN' }));
+    };
+    previewBox.append(img);
+  }
+
+  const metaRows = [
+    ['ID', s.id],
+    ['Format', s.formatName || 'PNG'],
+    ...(s.tags ? [['Tag', s.tags]] : []),
+    ...(s.guildName ? [['Server', s.guildName]] : []),
+    ...(s.description ? [['Description', s.description]] : []),
+  ];
+  const isSaved = (state.savedStickers || []).some(x => x.id === s.id);
+  const canSend = state.online && Boolean($('stickerChannel').value) && !s.isLottie;
+
+  const infoCol = el('div', {},
+    el('div', { className: 'result-title', textContent: s.name }),
+    ...metaRows.map(([k, v]) => el('div', { style: 'display:flex;gap:8px;padding:3px 0;font-size:13px;' },
+      el('span', { className: 'cmd-meta', style: 'min-width:86px;flex-shrink:0;', textContent: k }),
+      el('span', { style: 'font-family:var(--font-mono);font-size:12px;word-break:break-word;', textContent: v })
+    )),
+    s.isLottie
+      ? el('p', { className: 'sub', style: 'margin-top:8px;', textContent: 'This sticker uses Lottie (vector JSON) animation, so Discord cannot serve a static PNG frame directly.' })
+      : null,
+    el('div', { className: 'btn-row' },
+      dlHref ? el('a', { className: 'btn sm', href: dlHref, download: stickerDownloadName(s.name), textContent: 'Download PNG' }) : null,
+      el('button', {
+        type: 'button',
+        className: 'btn secondary sm',
+        textContent: isSaved ? 'Saved in Vault' : 'Save to Vault',
+        onclick: async e => {
+          const btn = e.currentTarget;
+          const customName = s.guildName ? s.name : await askInput('Save sticker', 'Give this sticker a name for your vault:', s.name, s.name);
+          if (customName === null) return;
+          if (await act('stickers/save', { id: s.id, name: customName.trim() || s.name, guildId: s.guildId || $('stickerGuild').value || undefined }, 'Saved to sticker vault')) {
+            btn.textContent = 'Saved in Vault';
+          }
+        },
+      }),
+      previewSrc ? el('button', {
+        type: 'button',
+        className: 'btn secondary sm',
+        textContent: 'Copy PNG URL',
+        onclick: () => copyText(safeUrl(s.pngUrl) || (location.origin + dlHref)),
+      }) : null,
+      canSend ? el('button', {
+        type: 'button',
+        className: 'btn secondary sm',
+        textContent: 'Send PNG',
+        onclick: () => act('stickers/send', { guildId: $('stickerGuild').value, channelId: $('stickerChannel').value, id: s.id, name: s.name }, 'Sticker PNG sent to Discord'),
+      }) : null
+    )
+  );
+
+  box.replaceChildren(el('div', { className: 'sticker-lookup-layout' }, previewBox, infoCol));
+}
+
+async function lookupSticker(queryOverride) {
+  const q = String(queryOverride !== undefined ? queryOverride : $('stickerQuery').value || '').trim();
+  if (!q) {
+    toast('Enter a Discord sticker ID or server sticker name.', true);
+    $('stickerQuery').focus();
+    return;
+  }
+  const box = $('stickerLookupBox');
+  box.hidden = false;
+  box.replaceChildren(el('p', { className: 'sub', textContent: 'Looking up sticker...' }));
+  try {
+    const guildId = $('stickerGuild').value || (state.guilds?.[0]?.id || '');
+    const data = await api(`/api/sticker/lookup?query=${encodeURIComponent(q)}${guildId ? '&guildId=' + encodeURIComponent(guildId) : ''}`);
+    renderStickerLookupResult(data);
+  } catch (e) {
+    box.replaceChildren(el('p', { className: 'sub', style: 'color:#fca5a5;', textContent: e.message || 'Could not inspect sticker.' }));
+  }
+}
+
+function renderStickersPage(d) {
+  renderStickerTargets();
+
+  // Populate server sticker dropdown without disturbing focused input
+  const serverStickers = [];
+  for (const g of d.guilds || []) {
+    for (const s of g.stickers || []) {
+      serverStickers.push({ ...s, guildId: g.id, guildName: g.name });
+    }
+  }
+  const pick = $('stickerPick');
+  const pickKey = serverStickers.map(s => s.id + ':' + s.name).join('|');
+  if (pick.dataset.key !== pickKey && document.activeElement !== pick) {
+    pick.dataset.key = pickKey;
+    pick.replaceChildren(
+      new Option(serverStickers.length ? 'Choose a server sticker...' : 'No server stickers loaded', ''),
+      ...serverStickers.map(s => new Option(`${s.name} (${s.guildName})`, s.id))
+    );
+  }
+
+  // Vault grid
+  const saved = d.savedStickers || [];
+  $('vaultHeading').textContent = `Saved Sticker Vault (${saved.length})`;
+  const vaultEl = $('stickerVaultGrid');
+  const canSend = d.online && Boolean($('stickerChannel').value);
+  const vaultKey = JSON.stringify([canSend, $('stickerChannel').value, saved]);
+  if (vaultEl.dataset.key !== vaultKey) {
+    vaultEl.dataset.key = vaultKey;
+    if (!saved.length) {
+      vaultEl.replaceChildren(el('p', { className: 'empty', textContent: 'No saved stickers yet. Inspect a sticker ID above, click Save PNG on a sticker in Chat, or use /stickerinfo save:yes in Discord.' }));
+    } else {
+      vaultEl.replaceChildren(el('div', { className: 'sticker-vault-grid' }, ...saved.map(s => {
+        const dlHref = s.isLottie ? '' : buildStickerDownloadUrl(s.id, s.name);
+        const preview = el('div', { className: 'sticker-preview-box' });
+        if (s.isLottie || !dlHref) {
+          preview.append(el('span', { className: 'cmd-meta', textContent: 'Lottie JSON' }));
+        } else {
+          const img = el('img', { src: dlHref, alt: s.name, loading: 'lazy', referrerPolicy: 'no-referrer' });
+          img.onerror = () => preview.replaceChildren(el('span', { className: 'cmd-meta', textContent: 'Preview unavailable' }));
+          preview.append(img);
+        }
+        return el('div', { className: 'sticker-card' },
+          preview,
+          el('div', {},
+            el('p', { className: 'sticker-card-name', textContent: s.name }),
+            el('div', { className: 'sticker-card-meta', textContent: `${s.formatName || 'PNG'} · ${s.id}` })
+          ),
+          el('div', { className: 'btn-row' },
+            dlHref ? el('a', { className: 'btn sm', href: dlHref, download: stickerDownloadName(s.name), textContent: 'PNG' }) : null,
+            !s.isLottie ? el('button', {
+              type: 'button',
+              className: 'btn secondary sm',
+              disabled: !canSend,
+              title: canSend ? 'Post PNG to selected channel' : 'Connect bot and pick a channel first',
+              textContent: 'Send',
+              onclick: () => act('stickers/send', { guildId: $('stickerGuild').value, channelId: $('stickerChannel').value, id: s.id, name: s.name }, 'Sticker PNG sent to Discord'),
+            }) : null,
+            el('button', {
+              type: 'button',
+              className: 'btn danger sm',
+              textContent: 'Delete',
+              onclick: async () => {
+                if (await askConfirm('Remove saved sticker?', `Delete "${s.name}" from your vault?`, 'Delete', true)) {
+                  act('stickers/delete', { id: s.id }, 'Sticker removed');
+                }
+              },
+            })
+          )
+        );
+      })));
+    }
+  }
+
+  // Server stickers quick grid
+  const srvEl = $('serverStickersGrid');
+  const srvKey = JSON.stringify([saved.map(x => x.id), serverStickers]);
+  if (srvEl.dataset.key !== srvKey) {
+    srvEl.dataset.key = srvKey;
+    if (!serverStickers.length) {
+      srvEl.replaceChildren(el('p', { className: 'empty', textContent: d.online ? 'Your connected servers do not have any custom stickers yet.' : 'Connect the bot with DISCORD_TOKEN to browse server stickers here.' }));
+    } else {
+      const savedSet = new Set(saved.map(x => x.id));
+      srvEl.replaceChildren(el('div', { className: 'sticker-vault-grid' }, ...serverStickers.map(s => {
+        const dlHref = s.image ? buildStickerDownloadUrl(s.id, s.name) : '';
+        const preview = el('div', { className: 'sticker-preview-box' });
+        if (s.image && safeUrl(s.url)) {
+          const img = el('img', { src: dlHref || safeUrl(s.url), alt: s.name, loading: 'lazy', referrerPolicy: 'no-referrer' });
+          img.onerror = () => preview.replaceChildren(el('span', { className: 'cmd-meta', textContent: 'Preview unavailable' }));
+          preview.append(img);
+        } else {
+          preview.append(el('span', { className: 'cmd-meta', textContent: 'Lottie JSON' }));
+        }
+        return el('div', { className: 'sticker-card' },
+          preview,
+          el('div', {},
+            el('p', { className: 'sticker-card-name', textContent: s.name }),
+            el('div', { className: 'sticker-card-meta', textContent: `${s.guildName} · ${s.id}` })
+          ),
+          el('div', { className: 'btn-row' },
+            dlHref ? el('a', { className: 'btn sm', href: dlHref, download: stickerDownloadName(s.name), textContent: 'PNG' }) : null,
+            el('button', {
+              type: 'button',
+              className: 'btn secondary sm',
+              textContent: savedSet.has(s.id) ? 'Saved' : 'Save',
+              onclick: () => act('stickers/save', { id: s.id, name: s.name, guildId: s.guildId }, 'Saved to sticker vault'),
+            })
+          )
+        );
+      })));
+    }
+  }
+}
+
+$('stickerLookupBtn').onclick = () => lookupSticker();
+$('stickerQuery').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); lookupSticker(); } };
+$('stickerPick').onchange = () => {
+  if (!$('stickerPick').value) return;
+  $('stickerQuery').value = $('stickerPick').value;
+  lookupSticker($('stickerPick').value);
+};
+$('stickerGuild').onchange = () => { renderStickerTargets(); renderStickersPage(state); };
+$('stickerChannel').onchange = () => {
+  renderStickersPage(state);
+  if (lastLookedUpSticker) renderStickerLookupResult({ sticker: lastLookedUpSticker });
+};
 
 edited($('statusText'));
 edited($('presence'));

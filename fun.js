@@ -1,7 +1,10 @@
 // Fun, comedy, game, social, text, animal, info, and utility commands.
 // Powers both Discord slash commands and the web dashboard Command Center.
 const crypto = require('crypto');
-const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js');
+const {
+  SlashCommandBuilder, ContextMenuCommandBuilder, ApplicationCommandType,
+  AttachmentBuilder, EmbedBuilder, MessageFlags,
+} = require('discord.js');
 
 const pick = list => list[Math.floor(Math.random() * list.length)];
 const COLORS = [0x5865f2, 0x22c55e, 0xf59e0b, 0xec4899, 0xef4444, 0x06b6d4];
@@ -426,6 +429,272 @@ function shipName(a, b) {
 
 const SLOT_SYMBOLS = ['🍒', '🍋', '🔔', '🍇', '💎', '7️⃣'];
 
+// ---- New fun command content banks ----
+const FORTUNES = [
+  'A suspiciously good snack is in your near future.',
+  'Stop refreshing — the notification you want arrives when you put the phone down.',
+  'Today you will win an argument in the shower three days too late.',
+  'Someone in the server secretly thinks your memes carry the chat.',
+  'A nap right now will solve 80% of your current problems.',
+  'Trust the vibes today. Unless the vibes say "text them at 2 AM."',
+  'You are about to find money in a jacket pocket you forgot existed.',
+  'Great luck awaits those who actually drink water today.',
+  'Your Wi-Fi will betray you at the funniest possible moment.',
+  'Do not let a temporary mood make a permanent decision.',
+];
+
+const EXCUSES = [
+  'My cat walked across my keyboard and accidentally joined a Zoom meeting in another timezone.',
+  'I put my shoes on, sat down for "one second," and somehow woke up in a different era.',
+  'My controller disconnected right as my brain did too.',
+  'I was stuck behind someone driving like they were transporting open soup.',
+  'I genuinely thought today was tomorrow until 15 minutes ago.',
+  'The Wi-Fi went out right after I dropped a legendary clutch play — totally not my fault.',
+  'My alarm rang, I looked it straight in the eyes, and negotiated a 2-hour extension.',
+  'I got trapped in a 10-minute video that somehow turned into learning how escalators work.',
+  'Discord updated right when I tried to press unmute, I swear.',
+  'My phone battery hit 1% and entered survival mode.',
+];
+
+const HOT_TAKES = [
+  'Cereal is technically a cold soup.',
+  'Boneless wings are just adult chicken nuggets with better PR.',
+  'Listening to a song on repeat 40 times in a row is a valid lifestyle choice.',
+  'Water tastes completely different depending on the cup.',
+  'Cold pizza at midnight beats fresh pizza half the time.',
+  'Sending "ok" instead of "okay" feels 10x more aggressive.',
+  'Voice notes longer than 60 seconds should require a podcast license.',
+  'The best part of a road trip is the snacks before you even leave town.',
+  'Dark mode is not a preference, it is basic human decency.',
+  'Sleeping with one foot outside the blanket is elite temperature control.',
+];
+
+const RED_FLAGS = [
+  'Leaves 47 browser tabs open and refuses to close any of them.',
+  'Says "I\'m literally outside" while still looking for their left shoe.',
+  'Uses light mode on Discord without flinching.',
+  'Rewatches the same comfort show instead of starting the 12 shows on their watchlist.',
+  'Checks the fridge three times in 10 minutes expecting new groceries to spawn.',
+  'Types "..." for 4 minutes just to reply "lol".',
+  'Sets 9 alarms spaced 2 minutes apart and sleeps through all 9.',
+  'Orders iced coffee even during a blizzard.',
+  'Says "one more game" and definitely means four more games.',
+  'Answers a text mentally and assumes everyone got the telepathic reply.',
+];
+
+const GREEN_FLAGS = [
+  'Actually mutes their mic when eating crunchy snacks.',
+  'Sends funny videos with zero expectation of an instant reply.',
+  'Always down to listen to the full story with all the plot twists.',
+  'Remembers the small random things you mentioned weeks ago.',
+  'Shares their fries without making a speech about it.',
+  'Says "text me when you get home" and means it.',
+  'Always brings solid playlist recommendations to voice chat.',
+  'Laughs at terrible jokes just to keep the vibes high.',
+];
+
+const SCRAMBLE_WORDS = [
+  { word: 'DISCORD', hint: 'Where we are hanging out' },
+  { word: 'KEYBOARD', hint: 'You click-clack on it' },
+  { word: 'HEADSET', hint: 'Goes over your ears in VC' },
+  { word: 'PANCAKE', hint: 'Flat breakfast legend' },
+  { word: 'PENGUIN', hint: 'Tuxedo bird that slides on ice' },
+  { word: 'VOLCANO', hint: 'Spicy mountain with lava' },
+  { word: 'LANTERN', hint: 'Portable glowing light' },
+  { word: 'COMPASS', hint: 'Always points north' },
+  { word: 'POPCORN', hint: 'Movie theater essential' },
+  { word: 'DIAMOND', hint: 'Hardest classic Minecraft ore' },
+  { word: 'GALAXY', hint: 'Swirling neighborhood of stars' },
+  { word: 'THUNDER', hint: 'Loud boom after lightning' },
+  { word: 'BICYCLE', hint: 'Two wheels and a bell' },
+  { word: 'NOODLES', hint: 'Slurpable dinner classic' },
+];
+
+const AURA_GOOD = [
+  'Instant +1,000 aura. Unmatched composure.',
+  '+500 aura. Smooth enough that nobody even blinked.',
+  '+250 aura. Solid main-character recovery.',
+  '+750 aura. Even the group chat paused to respect it.',
+  '+10,000 aura. Frame that moment and put it in a museum.',
+];
+const AURA_BAD = [
+  '-500 aura. That one is going to echo in your brain at 3 AM.',
+  '-1,200 aura. Time to change your nickname and move servers.',
+  '-250 aura. Recoverable, but stay muted for 10 minutes.',
+  '-3,000 aura. The silence in VC was deafening.',
+  '-750 aura. You should probably drink water and log off for a bit.',
+];
+
+const MORSE_MAP = {
+  A: '.-', B: '-...', C: '-.-.', D: '-..', E: '.', F: '..-.', G: '--.', H: '....', I: '..', J: '.---',
+  K: '-.-', L: '.-..', M: '--', N: '-.', O: '---', P: '.--.', Q: '--.-', R: '.-.', S: '...', T: '-',
+  U: '..-', V: '...-', W: '.--', X: '-..-', Y: '-.--', Z: '--..',
+  '0': '-----', '1': '.----', '2': '..---', '3': '...--', '4': '....-', '5': '.....',
+  '6': '-....', '7': '--...', '8': '---..', '9': '----.', ' ': '/',
+};
+const MORSE_REVERSE = Object.fromEntries(Object.entries(MORSE_MAP).map(([k, v]) => [v, k]));
+
+function toOrFromMorse(input) {
+  const trimmed = String(input || '').trim();
+  const isMorse = /^[.\-\s/]+$/.test(trimmed) && (trimmed.includes('.') || trimmed.includes('-'));
+  if (isMorse) {
+    return trimmed.split(/\s+/).map(code => MORSE_REVERSE[code] || (code === '/' ? ' ' : '?')).join('').replace(/\s+/g, ' ').trim();
+  }
+  return [...trimmed.toUpperCase()].map(ch => MORSE_MAP[ch] || '').filter(Boolean).join(' ');
+}
+
+function toVaporwave(text) {
+  return [...String(text || '')].map(ch => {
+    const code = ch.charCodeAt(0);
+    if (code >= 33 && code <= 126) return String.fromCharCode(code + 0xfee0);
+    if (code === 32) return '\u3000';
+    return ch;
+  }).join('');
+}
+
+function rgbToHsl(r, g, b) {
+  const rn = r / 255; const gn = g / 255; const bn = b / 255;
+  const max = Math.max(rn, gn, bn); const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  const l = (max + min) / 2;
+  let h = 0; let s = 0;
+  if (d !== 0) {
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+    else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+    else h = ((rn - gn) / d + 4) / 6;
+  }
+  return `hsl(${Math.round(h * 360)}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%)`;
+}
+
+// ---- Sticker info, PNG conversion, and Vault helpers ----
+const STICKER_FORMATS = { 1: 'PNG', 2: 'APNG (Animated PNG)', 3: 'Lottie (JSON)', 4: 'GIF' };
+const MAX_SAVED_STICKERS = 50;
+const isStickerId = id => /^\d{15,22}$/.test(String(id || '').trim());
+
+function safeFilename(name) {
+  return String(name || 'sticker').toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || 'sticker';
+}
+
+function stickerPngUrl(id) {
+  const cleanId = String(id || '').trim();
+  if (!isStickerId(cleanId)) return '';
+  // passthrough=false requests a clean static PNG frame even for APNG stickers
+  return `https://media.discordapp.net/stickers/${cleanId}.png?size=512&passthrough=false`;
+}
+
+function stickerRawUrl(id, format) {
+  const cleanId = String(id || '').trim();
+  if (!isStickerId(cleanId)) return '';
+  if (Number(format) === 3) return `https://cdn.discordapp.com/stickers/${cleanId}.json`;
+  if (Number(format) === 4) return `https://media.discordapp.net/stickers/${cleanId}.gif?size=512`;
+  return `https://media.discordapp.net/stickers/${cleanId}.png?size=512`;
+}
+
+function formatStickerInfo(s) {
+  const id = String(s.id || '').trim();
+  const format = Number(s.format || s.format_type || 1);
+  return {
+    id,
+    name: String(s.name || 'Sticker').slice(0, 64),
+    description: String(s.description || '').slice(0, 200),
+    tags: String(s.tags || '').slice(0, 100),
+    format,
+    formatName: STICKER_FORMATS[format] || 'Unknown',
+    isLottie: format === 3,
+    pngUrl: format === 3 ? '' : stickerPngUrl(id),
+    rawUrl: stickerRawUrl(id, format),
+    guildId: s.guildId || s.guild_id || null,
+    guildName: s.guildName || null,
+  };
+}
+
+function saveStickerToVault(info, config, save) {
+  if (!config || typeof config !== 'object' || !isStickerId(info?.id)) return false;
+  config.savedStickers = Array.isArray(config.savedStickers) ? config.savedStickers : [];
+  const exists = config.savedStickers.findIndex(x => x.id === info.id);
+  const record = { ...formatStickerInfo(info), savedAt: Date.now() };
+  if (exists >= 0) config.savedStickers[exists] = record;
+  else config.savedStickers.unshift(record);
+  if (config.savedStickers.length > MAX_SAVED_STICKERS) config.savedStickers.length = MAX_SAVED_STICKERS;
+  if (typeof save === 'function') save();
+  return true;
+}
+
+async function fetchStickerPngBuffer(id, name = 'sticker') {
+  const cleanId = String(id || '').trim();
+  if (!isStickerId(cleanId)) throw new Error('Invalid Discord sticker ID.');
+  const candidates = [
+    `https://media.discordapp.net/stickers/${cleanId}.png?size=512&passthrough=false`,
+    `https://cdn.discordapp.com/stickers/${cleanId}.png?size=512`,
+  ];
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'afk-discord-bot/2.0' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) continue;
+      const type = String(res.headers.get('content-type') || '');
+      if (!type.startsWith('image/')) continue;
+      const arrayBuf = await res.arrayBuffer();
+      if (arrayBuf.byteLength > 8 * 1024 * 1024) throw new Error('Sticker PNG is too large.');
+      return {
+        buffer: Buffer.from(arrayBuf),
+        contentType: 'image/png',
+        filename: `${safeFilename(name)}.png`,
+      };
+    } catch (err) {
+      if (err.message === 'Sticker PNG is too large.') throw err;
+    }
+  }
+  throw new Error('Could not download PNG for that sticker.');
+}
+
+async function resolveSticker({ query, client, guild, channelId, lastStickers, config }) {
+  const q = String(query || '').trim();
+
+  // No query: check last sticker sent in the current Discord channel
+  if (!q) {
+    const recent = channelId ? lastStickers?.get(channelId) : null;
+    if (recent) return recent;
+    return null;
+  }
+
+  // Exact Discord sticker ID
+  if (isStickerId(q)) {
+    // Check saved vault or guild cache first
+    const fromGuild = guild?.stickers?.cache?.get(q)
+      || client?.guilds?.cache?.map(g => g.stickers.cache.get(q)).find(Boolean);
+    if (fromGuild) return formatStickerInfo({ ...fromGuild, guildId: fromGuild.guildId, guildName: fromGuild.guild?.name });
+    const fromVault = (config?.savedStickers || []).find(x => x.id === q);
+    if (fromVault) return formatStickerInfo(fromVault);
+    if (client?.isReady?.()) {
+      const fetched = await client.fetchSticker(q).catch(() => null);
+      if (fetched) return formatStickerInfo({ ...fetched, guildId: fetched.guildId, guildName: fetched.guild?.name });
+    }
+    // Even without bot login, a valid numeric ID can still produce a direct Discord sticker PNG URL
+    return formatStickerInfo({ id: q, name: `Sticker ${q}`, format: 1 });
+  }
+
+  // Name match across current guild, connected guilds, then saved vault
+  const lower = q.toLowerCase();
+  const pools = [];
+  if (guild?.stickers?.cache) pools.push(...guild.stickers.cache.values());
+  if (client?.guilds?.cache) {
+    for (const g of client.guilds.cache.values()) pools.push(...g.stickers.cache.values());
+  }
+  const hit = pools.find(s => s.name.toLowerCase() === lower)
+    || pools.find(s => s.name.toLowerCase().includes(lower));
+  if (hit) return formatStickerInfo({ ...hit, guildId: hit.guildId, guildName: hit.guild?.name });
+
+  const vaultHit = (config?.savedStickers || []).find(s => s.name.toLowerCase() === lower)
+    || (config?.savedStickers || []).find(s => s.name.toLowerCase().includes(lower));
+  if (vaultHit) return formatStickerInfo(vaultHit);
+
+  return null;
+}
+
 // Unified command catalog (drives both Discord SlashCommandBuilder AND Web Command Center)
 const COMMAND_SPECS = [
   // Comedy
@@ -628,10 +897,68 @@ const COMMAND_SPECS = [
   { name: 'serverinfo', category: 'info', label: 'Server Info', description: 'Show server member count & age', discordOnly: true, options: [] },
   { name: 'ping', category: 'info', label: 'Ping', description: 'Check bot WebSocket latency', discordOnly: true, options: [] },
   { name: 'help', category: 'info', label: 'Help', description: 'List all available commands', options: [] },
+
+  // Sticker Info & Vault + Extra Fun Commands
+  {
+    name: 'stickerinfo', category: 'tools', label: 'Sticker Info', description: 'Inspect any sticker as a downloadable PNG & save it',
+    options: [
+      { name: 'query', type: 'string', description: 'Sticker name or ID (blank = last in channel)', required: false, maxLength: 64 },
+      { name: 'save', type: 'choice', description: 'Save sticker to bot vault?', required: false,
+        choices: [{ name: 'No (just preview)', value: 'no' }, { name: 'Yes (save to vault)', value: 'yes' }] },
+    ],
+  },
+  { name: 'savedstickers', category: 'tools', label: 'Saved Stickers', description: 'List stickers saved in the bot vault', options: [] },
+  { name: 'dadjoke', category: 'comedy', label: 'Dad Joke', description: 'Classic groan-worthy dad joke', options: [] },
+  {
+    name: 'rizz', category: 'social', label: 'Rizz Check', description: 'Measure someone\'s rizz score out of 100',
+    options: [{ name: 'target', type: 'string', description: 'Name or user', required: false, maxLength: 60 }],
+  },
+  {
+    name: 'aura', category: 'comedy', label: 'Aura Points', description: 'Judge a moment and award + or - aura',
+    options: [{ name: 'action', type: 'string', description: 'What happened?', required: false, maxLength: 140 }],
+  },
+  { name: 'fortune', category: 'games', label: 'Fortune Cookie', description: 'Crack open a fortune cookie with lucky numbers', options: [] },
+  { name: 'excuse', category: 'comedy', label: 'Excuse Gen', description: 'Generate a wildly convincing excuse', options: [] },
+  { name: 'hottake', category: 'social', label: 'Hot Take', description: 'Drop a spicy debate-starter with vote reactions', options: [] },
+  {
+    name: 'rank', category: 'games', label: 'Tier List', description: 'Rank comma-separated items into S–F tiers',
+    options: [{ name: 'items', type: 'string', description: '2 to 8 items, separated by commas', required: true, maxLength: 200 }],
+  },
+  {
+    name: 'color', category: 'tools', label: 'Color Picker', description: 'Random (or chosen) hex color with RGB & HSL',
+    options: [{ name: 'hex', type: 'string', description: 'Optional hex like #5865f2', required: false, maxLength: 10 }],
+  },
+  {
+    name: 'morse', category: 'text', label: 'Morse Code', description: 'Encode English to Morse or decode Morse back',
+    options: [{ name: 'text', type: 'string', description: 'Text or Morse code', required: true, maxLength: 200 }],
+  },
+  {
+    name: 'vaporwave', category: 'text', label: 'Vaporwave', description: 'Turn text into fullwidth aesthetic characters',
+    options: [{ name: 'text', type: 'string', description: 'Text to convert', required: true, maxLength: 200 }],
+  },
+  { name: 'scramble', category: 'games', label: 'Word Scramble', description: 'Unscramble a word with hint & hidden answer', options: [] },
+  {
+    name: 'redflag', category: 'social', label: 'Red / Green Flag', description: 'Funny fictional red flag + green flag',
+    options: [{ name: 'target', type: 'string', description: 'Name or user', required: false, maxLength: 60 }],
+  },
+  {
+    name: 'timestamp', category: 'tools', label: 'Timestamp', description: 'Create copyable Discord relative timestamps',
+    options: [
+      { name: 'minutes', type: 'integer', description: 'Minutes from now (negative = past)', required: true, min: -525600, max: 525600 },
+      { name: 'label', type: 'string', description: 'Optional event label', required: false, maxLength: 60 },
+    ],
+  },
+];
+
+// Context menu command (right-click / long-press any Discord message with a sticker)
+const contextCommands = [
+  new ContextMenuCommandBuilder()
+    .setName('Sticker Info')
+    .setType(ApplicationCommandType.Message),
 ];
 
 // Build Discord SlashCommandBuilder definitions from COMMAND_SPECS
-// Discord caps global/guild slash commands at 100; we have ~40 total including owner commands.
+// Discord caps global/guild slash commands at 100.
 const commands = COMMAND_SPECS.map(spec => {
   const builder = new SlashCommandBuilder().setName(spec.name).setDescription(spec.description.slice(0, 100));
   for (const opt of spec.options) {
@@ -1332,6 +1659,250 @@ async function executeLocal(name, args = {}, context = {}) {
     return { ok: true, name, title: 'Generated Password', ephemeral: true, text: pw };
   }
 
+  // Sticker info & saved sticker vault
+  if (name === 'stickerinfo') {
+    const info = await resolveSticker({
+      query: args.query,
+      client: context.client,
+      guild: context.guild,
+      channelId: context.channelId,
+      lastStickers: context.lastStickers,
+      config,
+    });
+    if (!info) {
+      return { ok: false, error: args.query ? `Could not find a sticker matching "${args.query}". Try a numeric sticker ID.` : 'No recent sticker found in this channel. Paste a sticker ID or name.' };
+    }
+    const wantSave = args.save === 'yes' || args.save === true;
+    if (wantSave) saveStickerToVault(info, config, save);
+
+    const fields = [
+      { name: 'ID', value: `\`${info.id}\`` },
+      { name: 'Format', value: info.formatName },
+    ];
+    if (info.tags) fields.push({ name: 'Tag', value: info.tags });
+    if (info.description) fields.push({ name: 'Description', value: info.description });
+    if (info.guildName) fields.push({ name: 'Server', value: info.guildName });
+    if (wantSave) fields.push({ name: 'Vault', value: 'Saved to bot sticker vault' });
+
+    const note = info.isLottie
+      ? 'This sticker uses Lottie (vector JSON) format and cannot be directly converted to PNG by Discord\'s CDN.'
+      : 'PNG preview & download ready below.';
+
+    return {
+      ok: true,
+      name,
+      title: `Sticker · ${info.name}`,
+      sticker: info,
+      downloadUrl: info.isLottie ? null : `/api/sticker/png?id=${encodeURIComponent(info.id)}&name=${encodeURIComponent(safeFilename(info.name))}`,
+      embed: {
+        title: `Sticker · ${info.name}`,
+        description: note,
+        image: info.pngUrl || undefined,
+        color: 0x5865f2,
+        fields,
+        footer: info.isLottie ? 'Lottie JSON sticker' : 'Static PNG · 512px',
+      },
+      text: `${info.name} (ID: ${info.id}, ${info.formatName})${info.pngUrl ? `\nPNG: ${info.pngUrl}` : ''}`,
+    };
+  }
+
+  if (name === 'savedstickers') {
+    const list = Array.isArray(config?.savedStickers) ? config.savedStickers : [];
+    if (!list.length) {
+      return { ok: true, name, title: 'Saved Stickers', text: 'No stickers saved yet. Run `/stickerinfo save:yes` or save one in the Stickers tab!' };
+    }
+    const lines = list.slice(0, 20).map(s => `**${s.name}** (\`${s.id}\`) · ${s.formatName}`);
+    return {
+      ok: true,
+      name,
+      title: `Saved Stickers (${list.length})`,
+      embed: {
+        title: `Saved Stickers (${list.length})`,
+        description: lines.join('\n'),
+        thumbnail: list[0]?.pngUrl || undefined,
+        color: 0x5865f2,
+        footer: 'View, download PNGs, and send them from the Stickers tab',
+      },
+      text: lines.join('\n'),
+    };
+  }
+
+  // Extra Fun Commands
+  if (name === 'dadjoke') {
+    const j = await getSmartJoke('dad');
+    return { ok: true, name, title: 'Dad Joke', source: j.source, embed: { title: 'Dad Joke', description: j.text, color: pickColor(), footer: j.source }, text: j.text };
+  }
+
+  if (name === 'rizz') {
+    const score = deterministicScore(`rizz:${target}:${new Date().toISOString().slice(0, 10)}`);
+    const tier = score >= 90 ? 'Unstoppable. Please share the tutorial.'
+      : score >= 70 ? 'Smooth operator energy.'
+      : score >= 45 ? 'Works occasionally if they laugh easily.'
+      : score >= 20 ? 'Needs a patch update and a haircut.'
+      : 'Negative rizz detected. Abort mission.';
+    return {
+      ok: true,
+      name,
+      title: `Rizz Check · ${target}`,
+      embed: { title: `Rizz Check · ${target}`, description: `\`${progressBar(score)}\` **${score}%**\n${tier}`, color: score >= 70 ? 0xec4899 : 0x5865f2 },
+      text: `${target}'s rizz today: ${score}% — ${tier}`,
+    };
+  }
+
+  if (name === 'aura') {
+    const actText = String(args.action || '').trim().slice(0, 140);
+    const positive = Math.random() < 0.5;
+    const verdict = pick(positive ? AURA_GOOD : AURA_BAD);
+    const desc = actText ? `**Action:** ${actText}\n\n${verdict}` : verdict;
+    return {
+      ok: true,
+      name,
+      title: 'Aura Check',
+      embed: { title: positive ? 'Aura Gained' : 'Aura Lost', description: desc, color: positive ? 0x22c55e : 0xef4444 },
+      text: actText ? `"${actText}" → ${verdict}` : verdict,
+    };
+  }
+
+  if (name === 'fortune') {
+    const line = pick(FORTUNES);
+    const nums = Array.from({ length: 6 }, () => 1 + Math.floor(Math.random() * 69)).sort((a, b) => a - b);
+    return {
+      ok: true,
+      name,
+      title: 'Fortune Cookie',
+      embed: { title: 'Fortune Cookie', description: `${line}\n\nLucky numbers: \`${nums.join(' · ')}\``, color: 0xf59e0b },
+      text: `${line} (Lucky numbers: ${nums.join(', ')})`,
+    };
+  }
+
+  if (name === 'excuse') {
+    const line = pick(EXCUSES);
+    return { ok: true, name, title: 'Excuse Generator', embed: { title: 'Fresh Excuse', description: line, color: 0x06b6d4 }, text: line };
+  }
+
+  if (name === 'hottake') {
+    const line = pick(HOT_TAKES);
+    return {
+      ok: true,
+      name,
+      title: 'Hot Take',
+      embed: { title: 'Hot Take', description: line, color: 0xef4444, footer: 'React 👍 Agree or 👎 Disagree' },
+      reactions: ['👍', '👎'],
+      text: `Hot take: ${line}`,
+    };
+  }
+
+  if (name === 'rank') {
+    const items = splitList(args.items).slice(0, 8);
+    if (items.length < 2) return { ok: false, error: 'Enter at least 2 comma-separated items to rank.' };
+    const tiers = ['S', 'A', 'B', 'C', 'D', 'F'];
+    const buckets = Object.fromEntries(tiers.map(t => [t, []]));
+    for (const item of items) buckets[pick(tiers)].push(item);
+    const lines = tiers.filter(t => buckets[t].length).map(t => `**${t} Tier:** ${buckets[t].join(', ')}`);
+    return { ok: true, name, title: 'Tier List', embed: { title: 'Completely Unbiased Tier List', description: lines.join('\n'), color: pickColor() }, text: lines.join('\n') };
+  }
+
+  if (name === 'color') {
+    const raw = String(args.hex || '').trim().replace(/^#/, '');
+    const hex = /^[0-9a-f]{6}$/i.test(raw) ? raw.toLowerCase() : crypto.randomBytes(3).toString('hex');
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    const hsl = rgbToHsl(r, g, b);
+    const swatch = `https://singlecolorimage.com/get/${hex}/240x120`;
+    return {
+      ok: true,
+      name,
+      title: `#${hex.toUpperCase()}`,
+      embed: {
+        title: `Color · #${hex.toUpperCase()}`,
+        color: parseInt(hex, 16),
+        image: swatch,
+        fields: [
+          { name: 'HEX', value: `\`#${hex.toUpperCase()}\`` },
+          { name: 'RGB', value: `\`rgb(${r}, ${g}, ${b})\`` },
+          { name: 'HSL', value: `\`${hsl}\`` },
+        ],
+      },
+      text: `#${hex.toUpperCase()} | rgb(${r}, ${g}, ${b}) | ${hsl}`,
+    };
+  }
+
+  if (name === 'morse') {
+    const input = String(args.text || '').trim().slice(0, 200);
+    if (!input) return { ok: false, error: 'Type text or Morse code first.' };
+    const out = toOrFromMorse(input);
+    if (!out) return { ok: false, error: 'Could not convert that input.' };
+    return { ok: true, name, title: 'Morse Code', embed: { title: 'Morse Converter', description: `\`${out}\``, color: 0x5865f2 }, text: out };
+  }
+
+  if (name === 'vaporwave') {
+    const input = String(args.text || '').trim().slice(0, 200);
+    if (!input) return { ok: false, error: 'Type some text first.' };
+    return { ok: true, name, title: 'Vaporwave', text: toVaporwave(input) };
+  }
+
+  if (name === 'scramble') {
+    const entry = pick(SCRAMBLE_WORDS);
+    let scrambled = entry.word;
+    for (let k = 0; k < 6 && scrambled === entry.word; k++) {
+      scrambled = [...entry.word].sort(() => Math.random() - 0.5).join('');
+    }
+    return {
+      ok: true,
+      name,
+      title: 'Word Scramble',
+      reveal: entry.word,
+      embed: {
+        title: 'Word Scramble',
+        description: `Unscramble: **\`${scrambled}\`**\nHint: ${entry.hint}\n\nAnswer: ||${entry.word}||`,
+        color: 0x5865f2,
+      },
+      text: `Unscramble: ${scrambled} (Hint: ${entry.hint})`,
+    };
+  }
+
+  if (name === 'redflag') {
+    const red = pick(RED_FLAGS);
+    const green = pick(GREEN_FLAGS);
+    return {
+      ok: true,
+      name,
+      title: `Flags · ${target}`,
+      embed: {
+        title: `Flags · ${target}`,
+        color: 0xec4899,
+        fields: [
+          { name: 'Red Flag', value: red },
+          { name: 'Green Flag', value: green },
+        ],
+      },
+      text: `${target}\nRed flag: ${red}\nGreen flag: ${green}`,
+    };
+  }
+
+  if (name === 'timestamp') {
+    const mins = Number(args.minutes);
+    if (!Number.isFinite(mins) || mins < -525600 || mins > 525600) {
+      return { ok: false, error: 'Enter minutes between -525600 and 525600.' };
+    }
+    const unix = Math.floor((Date.now() + Math.round(mins) * 60_000) / 1000);
+    const label = String(args.label || '').trim().slice(0, 60);
+    const lines = [
+      label ? `**${label}**` : null,
+      `Relative: \`<t:${unix}:R>\` → <t:${unix}:R>`,
+      `Full: \`<t:${unix}:F>\` → <t:${unix}:F>`,
+      `Short time: \`<t:${unix}:t>\` → <t:${unix}:t>`,
+    ].filter(Boolean);
+    return {
+      ok: true,
+      name,
+      title: 'Discord Timestamp',
+      embed: { title: 'Discord Timestamp', description: lines.join('\n'), color: 0x5865f2 },
+      text: `<t:${unix}:R> (<t:${unix}:F>)`,
+    };
+  }
+
   return { ok: false, error: `Command "/${name}" runs inside Discord only.` };
 }
 
@@ -1349,7 +1920,55 @@ function toDiscordEmbed(e) {
 
 const cooldown = new Map();
 
-async function handle(i, { config, save, snipes, trackCommand }) {
+async function buildStickerReplyPayload(info, savedNote = false) {
+  const fields = [
+    { name: 'ID', value: `\`${info.id}\`` },
+    { name: 'Format', value: info.formatName },
+  ];
+  if (info.tags) fields.push({ name: 'Tag', value: info.tags });
+  if (info.description) fields.push({ name: 'Description', value: info.description });
+  if (info.guildName) fields.push({ name: 'Server', value: info.guildName });
+  if (savedNote) fields.push({ name: 'Vault', value: 'Saved to bot sticker vault' });
+
+  const emb = new EmbedBuilder()
+    .setTitle(`Sticker · ${info.name}`)
+    .setColor(0x5865f2)
+    .addFields(fields);
+
+  if (info.isLottie) {
+    emb.setDescription('This sticker is a Lottie (JSON) vector animation, so Discord cannot serve it as a static PNG directly.');
+    if (info.rawUrl) emb.addFields({ name: 'JSON URL', value: info.rawUrl });
+    return { embeds: [emb], allowedMentions: { parse: [] } };
+  }
+
+  try {
+    const file = await fetchStickerPngBuffer(info.id, info.name);
+    emb.setImage(`attachment://${file.filename}`).setFooter({ text: 'Static PNG · 512px (right-click or tap to save)' });
+    const attachment = new AttachmentBuilder(file.buffer, { name: file.filename });
+    return { embeds: [emb], files: [attachment], allowedMentions: { parse: [] } };
+  } catch {
+    if (info.pngUrl) emb.setImage(info.pngUrl);
+    emb.setFooter({ text: 'Static PNG link · 512px' });
+    return { embeds: [emb], allowedMentions: { parse: [] } };
+  }
+}
+
+async function handleContext(i, { config, save, trackCommand }) {
+  if (i.commandName !== 'Sticker Info') return;
+  if (trackCommand) trackCommand('stickerinfo');
+  const stickers = [...(i.targetMessage?.stickers?.values() || [])];
+  if (!stickers.length) {
+    return i.reply({ content: 'That message does not have a sticker.', flags: MessageFlags.Ephemeral });
+  }
+  await i.deferReply();
+  const s = stickers[0];
+  const info = formatStickerInfo({ ...s, guildId: i.guildId, guildName: i.guild?.name });
+  saveStickerToVault(info, config, save);
+  const payload = await buildStickerReplyPayload(info, true);
+  return i.editReply(payload);
+}
+
+async function handle(i, { config, save, snipes, lastStickers, trackCommand }) {
   const name = i.commandName;
   const nope = content => i.reply({ content, flags: MessageFlags.Ephemeral });
 
@@ -1425,9 +2044,22 @@ async function handle(i, { config, save, snipes, trackCommand }) {
 
   const ephemeral = Boolean(spec?.ephemeral);
   await i.deferReply(ephemeral ? { flags: MessageFlags.Ephemeral } : {});
-  const result = await executeLocal(name, args, { actor: i.user.displayName, config, save });
+  const result = await executeLocal(name, args, {
+    actor: i.user.displayName,
+    config,
+    save,
+    client: i.client,
+    guild: i.guild,
+    channelId: i.channelId,
+    lastStickers,
+  });
 
   if (!result.ok) return i.editReply(result.error || 'Could not run that command.');
+
+  if (result.sticker) {
+    const payload = await buildStickerReplyPayload(result.sticker, args.save === 'yes');
+    return i.editReply(payload);
+  }
 
   if (result.poll) {
     await i.followUp({
@@ -1453,4 +2085,19 @@ async function handle(i, { config, save, snipes, trackCommand }) {
   }
 }
 
-module.exports = { commands, names, catalog, handle, executeLocal, toDiscordEmbed };
+module.exports = {
+  commands,
+  contextCommands,
+  names,
+  catalog,
+  handle,
+  handleContext,
+  executeLocal,
+  toDiscordEmbed,
+  isStickerId,
+  safeFilename,
+  formatStickerInfo,
+  saveStickerToVault,
+  fetchStickerPngBuffer,
+  resolveSticker,
+};

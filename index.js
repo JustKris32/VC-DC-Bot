@@ -5,7 +5,7 @@ const http = require('http');
 const crypto = require('crypto');
 const {
   Client, GatewayIntentBits, Events, ChannelType, MessageFlags, ActivityType, Partials, EmbedBuilder,
-  PermissionFlagsBits, SlashCommandBuilder,
+  AttachmentBuilder, PermissionFlagsBits, SlashCommandBuilder,
 } = require('discord.js');
 const {
   joinVoiceChannel, getVoiceConnection, entersState, VoiceConnectionStatus,
@@ -41,6 +41,7 @@ config.stats.counts ||= {};
 config.away ||= {};
 config.reminders ||= [];
 config.inbox ||= [];
+config.savedStickers = Array.isArray(config.savedStickers) ? config.savedStickers : [];
 
 const settings = id => (config.guilds[id] ||= {});
 for (const g of Object.values(config.guilds)) {
@@ -160,6 +161,7 @@ const commands = [
     .addStringOption(o => o.setName('word').setDescription('Only messages containing this').setMaxLength(50))
     .addChannelOption(o => o.setName('channel').setDescription('Only in this channel').addChannelTypes(ChannelType.GuildText)),
   ...fun.commands,
+  ...fun.contextCommands,
 ].map(c => c.toJSON());
 
 const busy = new Set();
@@ -167,6 +169,7 @@ const since = new Map();
 const dropped = new Map();
 const drops = new Map();
 const snipes = new Map(); // channelId -> last deleted message (in-memory only)
+const lastStickers = new Map(); // channelId -> last sticker sent (in-memory only)
 const customCooldown = new Map(); // guildId:trigger -> last run timestamp
 const history = new Map(); // guildId -> recent sent messages
 
@@ -375,10 +378,15 @@ client.on(Events.MessageDelete, message => {
 });
 
 client.on(Events.InteractionCreate, async i => {
+  if (i.isMessageContextMenuCommand() && i.inGuild()) {
+    return fun.handleContext(i, { config, save, trackCommand }).catch(err => {
+      log(`Context command ${i.commandName} failed: ${err.message}`, 'error');
+    });
+  }
   if (!i.isChatInputCommand() || !i.inGuild()) return;
 
   if (fun.names.has(i.commandName)) {
-    return fun.handle(i, { config, save, snipes, trackCommand }).catch(err => {
+    return fun.handle(i, { config, save, snipes, lastStickers, trackCommand }).catch(err => {
       log(`Command /${i.commandName} failed: ${err.message}`, 'error');
     });
   }
@@ -488,6 +496,17 @@ client.on(Events.MessageCreate, async message => {
   const { guild, author } = message;
   const answer = content => message.reply({ content, allowedMentions: { parse: [], repliedUser: false } }).catch(err => log(err.message, 'error'));
 
+  // Remember latest sticker sent per channel for /stickerinfo
+  if (message.stickers?.size) {
+    const st = message.stickers.first();
+    lastStickers.set(message.channelId, fun.formatStickerInfo({
+      ...st,
+      guildId: guild?.id || null,
+      guildName: guild?.name || null,
+    }));
+    if (lastStickers.size > 100) lastStickers.delete(lastStickers.keys().next().value);
+  }
+
   // Log DMs and mentions of the bot
   if (!guild || message.mentions.users.has(client.user.id)) {
     const entry = {
@@ -588,9 +607,17 @@ async function readChat(channel) {
         ...[...m.attachments.values()].map(a => ({
           name: a.name, url: a.url, image: Boolean(a.contentType?.startsWith('image/')),
         })),
-        ...[...m.stickers.values()].map(x => ({ name: `Sticker: ${x.name}`, url: x.url, image: x.format !== 3 })),
+        ...[...m.stickers.values()].map(x => ({
+          name: `Sticker: ${x.name}`,
+          url: x.url,
+          image: x.format !== 3,
+          stickerId: x.id,
+          stickerName: x.name,
+          format: x.format,
+        })),
         ...m.embeds.filter(e => e.image).map(e => ({ name: 'image', url: e.image.url, image: true })),
       ],
+      stickers: [...m.stickers.values()].map(x => fun.formatStickerInfo({ ...x, guildId: channel.guildId, guildName: channel.guild?.name })),
       reply: m.reference?.messageId
         ? (parent ? `${nameOf(parent)}: ${parent.cleanContent.slice(0, 80)}` : 'an earlier message')
         : null,
@@ -703,6 +730,7 @@ const status = () => {
       topCommands,
       commandCount: fun.catalog.length + 13,
     },
+    savedStickers: config.savedStickers || [],
     logs,
     inbox: config.inbox || [],
     away: Object.entries(config.away || {}).map(([key, val]) => {
@@ -799,6 +827,7 @@ async function handle(req, res) {
       presence: config.presence || 'online',
       status: config.status || '',
       favorites: config.favorites,
+      savedStickers: config.savedStickers || [],
       guilds: config.guilds,
       reminders: config.reminders,
       exportedAt: new Date().toISOString(),
@@ -809,6 +838,34 @@ async function handle(req, res) {
       'Cache-Control': 'no-store',
     });
     return res.end(JSON.stringify(safeExport, null, 2));
+  }
+  if (req.method === 'GET' && p === '/api/sticker/png') {
+    const id = String(url.searchParams.get('id') || '').trim();
+    const name = String(url.searchParams.get('name') || 'sticker');
+    if (!fun.isStickerId(id)) return send(res, 400, { error: 'Invalid Discord sticker ID (15–22 digits).' });
+    try {
+      const file = await fun.fetchStickerPngBuffer(id, name);
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Disposition': `attachment; filename="${file.filename}"`,
+        'Cache-Control': 'public, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return res.end(file.buffer);
+    } catch (err) {
+      return send(res, 404, { error: err.message || 'Could not download sticker PNG.' });
+    }
+  }
+  if (req.method === 'GET' && p === '/api/sticker/lookup') {
+    const query = String(url.searchParams.get('query') || '').trim().slice(0, 64);
+    const guild = client.guilds.cache.get(url.searchParams.get('guildId') || '');
+    const info = await fun.resolveSticker({ query, client, guild, lastStickers, config });
+    if (!info) return send(res, 404, { error: 'Sticker not found. Try pasting its numeric Discord ID.' });
+    return send(res, 200, {
+      sticker: info,
+      downloadUrl: info.isLottie ? null : `/api/sticker/png?id=${encodeURIComponent(info.id)}&name=${encodeURIComponent(fun.safeFilename(info.name))}`,
+      saved: (config.savedStickers || []).some(s => s.id === info.id),
+    });
   }
   if (req.method === 'GET' && p === '/api/messages') {
     const guild = client.guilds.cache.get(url.searchParams.get('guildId'));
@@ -875,20 +932,66 @@ async function handle(req, res) {
     return send(res, 200, status());
   }
 
+  if (p === '/api/stickers/save') {
+    const query = String(body.id || body.query || '').trim().slice(0, 64);
+    const info = await fun.resolveSticker({ query, client, guild: client.guilds.cache.get(body.guildId), config });
+    if (!info) return send(res, 400, { error: 'Provide a valid Discord sticker ID or server sticker name.' });
+    if (body.name && !info.guildName && info.name.startsWith('Sticker ')) {
+      info.name = String(body.name).trim().slice(0, 64) || info.name;
+    }
+    fun.saveStickerToVault(info, config, save);
+    log(`Saved sticker "${info.name}" (${info.id})`, 'info');
+    return send(res, 200, status());
+  }
+
+  if (p === '/api/stickers/delete') {
+    const id = String(body.id || '').trim();
+    config.savedStickers = (config.savedStickers || []).filter(s => s.id !== id);
+    save();
+    return send(res, 200, status());
+  }
+
+  if (p === '/api/stickers/send') {
+    const guild = client.guilds.cache.get(body.guildId);
+    if (!guild) return send(res, 400, { error: 'Connect the bot to a server first.' });
+    const channel = guild.channels.cache.get(body.channelId);
+    if (!canSend(guild, channel)) return send(res, 400, { error: 'Bot cannot send messages to that channel.' });
+    const id = String(body.id || '').trim();
+    const saved = (config.savedStickers || []).find(s => s.id === id);
+    if (!fun.isStickerId(id)) return send(res, 400, { error: 'Invalid sticker ID.' });
+    try {
+      const file = await fun.fetchStickerPngBuffer(id, saved?.name || body.name || 'sticker');
+      const attachment = new AttachmentBuilder(file.buffer, { name: file.filename });
+      await post(guild, channel.id, { files: [attachment], allowedMentions: { parse: [] } });
+      recordHistory(guild.id, channel.name, `[Sticker PNG] ${saved?.name || id}`, 'sticker');
+      return send(res, 200, status());
+    } catch (err) {
+      return send(res, 400, { error: err.message || 'Could not send sticker PNG.' });
+    }
+  }
+
   if (p === '/api/command') {
     const name = String(body.name || '').trim();
     const args = typeof body.args === 'object' && body.args ? body.args : {};
     const mode = body.mode === 'send' ? 'send' : 'preview';
     if (!fun.names.has(name)) return send(res, 400, { error: 'Unknown command.' });
 
-    const result = await fun.executeLocal(name, args, { actor: body.actor || 'Dashboard', config, save });
+    const guild = client.guilds.cache.get(body.guildId);
+    const result = await fun.executeLocal(name, args, {
+      actor: body.actor || 'Dashboard',
+      config,
+      save,
+      client,
+      guild,
+      channelId: body.channelId,
+      lastStickers,
+    });
     if (!result.ok) return send(res, 400, { error: result.error || 'Command failed.' });
 
     trackCommand(name);
     log(`Ran /${name}${mode === 'send' ? ' (sent to Discord)' : ' (preview)'}`, 'command');
 
     if (mode === 'send') {
-      const guild = client.guilds.cache.get(body.guildId);
       if (!guild) return send(res, 400, { error: 'Connect the bot to a server to send commands to Discord.' });
       const channel = guild.channels.cache.get(body.channelId);
       if (!canSend(guild, channel)) return send(res, 400, { error: 'Bot cannot send messages to that channel.' });
@@ -903,6 +1006,14 @@ async function handle(req, res) {
             allowMultiselect: false,
           },
         };
+      } else if (result.sticker && !result.sticker.isLottie) {
+        try {
+          const file = await fun.fetchStickerPngBuffer(result.sticker.id, result.sticker.name);
+          const emb = fun.toDiscordEmbed(result.embed).setImage(`attachment://${file.filename}`);
+          payload = { embeds: [emb], files: [new AttachmentBuilder(file.buffer, { name: file.filename })], allowedMentions: { parse: [] } };
+        } catch {
+          payload = { embeds: [fun.toDiscordEmbed(result.embed)], allowedMentions: { parse: [] } };
+        }
       } else if (result.embed) {
         payload = { embeds: [fun.toDiscordEmbed(result.embed)], allowedMentions: { parse: [] } };
       } else {
