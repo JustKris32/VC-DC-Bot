@@ -625,7 +625,10 @@ async function initDiscordSdk() {
     }
     const { DiscordSDK } = await import('/discord-sdk/index.mjs');
     const sdk = new DiscordSDK(cfg.clientId);
-    await sdk.ready();
+    await Promise.race([
+      sdk.ready(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Discord SDK ready timed out')), 4000)),
+    ]);
     if (sdk.channelId) channelId = sdk.channelId;
     if (sdk.guildId) guildId = sdk.guildId;
     const { code } = await sdk.commands.authorize({

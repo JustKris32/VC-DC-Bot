@@ -1768,11 +1768,30 @@
           <p class="sub" id="musicSub">Nothing is playing right now. Use the controls below or run <code>/music play</code> in Discord.</p>
           <div id="musicNowBox" style="margin-top:12px;"></div>
           <div class="btn-row" style="margin-top:12px;flex-wrap:wrap;">
+            <button type="button" class="btn secondary sm" id="musicPrevBtn">Prev</button>
             <button type="button" class="btn secondary sm" id="musicPauseBtn">Pause / Resume</button>
             <button type="button" class="btn sm" id="musicSkipBtn">Skip</button>
+            <button type="button" class="btn secondary sm" id="musicReplayBtn">Replay</button>
             <button type="button" class="btn secondary sm" id="musicShuffleBtn">Shuffle</button>
             <button type="button" class="btn secondary sm" id="musicLoopBtn">Loop: Off</button>
+            <button type="button" class="btn secondary sm" id="musicAutoplayBtn">Autoplay: Off</button>
+            <button type="button" class="btn secondary sm" id="music247Btn">24/7: Off</button>
             <button type="button" class="btn danger sm" id="musicStopBtn">Stop &amp; Clear</button>
+          </div>
+          <div class="btn-row" style="margin-top:10px;flex-wrap:wrap;align-items:center;">
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);">
+              Audio filter
+              <select id="musicFilterSel" style="margin-top:0;min-height:32px;padding:4px 8px;font-size:12px;width:auto;">
+                <option value="off">Off</option>
+                <option value="bassboost">Bass Boost</option>
+                <option value="nightcore">Nightcore</option>
+                <option value="vaporwave">Vaporwave</option>
+                <option value="8d">8D Audio</option>
+                <option value="karaoke">Karaoke</option>
+                <option value="treble">Treble Boost</option>
+                <option value="slowed">Slowed</option>
+              </select>
+            </label>
             <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin-left:auto;">
               Volume <input type="range" id="musicVolume" min="0" max="150" value="80" style="width:110px;">
               <span id="musicVolLabel" style="font-family:var(--font-mono);min-width:36px;">80%</span>
@@ -1782,7 +1801,7 @@
 
         <div class="panel">
           <h2>Add Song or Stream</h2>
-          <p class="sub">Enter a song name (YouTube with automatic SoundCloud fallback), link, or direct audio stream URL.</p>
+          <p class="sub">Enter a song name or link from SoundCloud, Audius, Spotify, Deezer, Apple Music, YouTube, or a direct audio stream URL.</p>
           <div class="row-2" style="grid-template-columns: minmax(0,1fr) auto; align-items: end; margin-top:12px;">
             <label class="field" style="margin-top:0;">Song title or URL
               <input type="text" id="musicQuery" maxlength="300" placeholder="e.g. lofi hip hop beats or https://...">
@@ -2674,13 +2693,21 @@ function makeServerViews(id) {
   syncEmbed();
 
   // Overview card
+  v._afkMode = true;
+  v.afkBtn = el('button', {
+    type: 'button',
+    className: 'btn secondary',
+    textContent: 'AFK Mode: ON',
+    onclick: () => act('afk/mode', { guildId: id, enabled: !v._afkMode }, !v._afkMode ? 'AFK Mode turned ON' : 'AFK Mode turned OFF (safe for music testing)'),
+  });
   $('homeServers').append(panelWithTitle(
     v.homeInfo,
     v.homeMembers,
     field('Voice channel', v.voice),
-    el('div', { className: 'btn-row' },
+    el('div', { className: 'btn-row', style: 'flex-wrap:wrap;' },
       el('button', { type: 'button', className: 'btn', textContent: 'Join', onclick: async () => { if (await act('join', { guildId: id, channelId: v.voice.value }, 'Joined voice')) clean(v.voice); } }),
       el('button', { type: 'button', className: 'btn secondary', textContent: 'Rejoin', onclick: () => act('rejoin', { guildId: id }, 'Reconnected') }),
+      v.afkBtn,
       el('button', { type: 'button', className: 'btn danger', textContent: 'Leave', onclick: async () => { if (await askConfirm('Leave voice channel?', 'The bot will disconnect and pause auto-rejoin.', 'Leave', true)) act('leave', { guildId: id }, 'Left voice'); } })
     )
   ));
@@ -3361,9 +3388,14 @@ function render(d) {
     for (const t of v.titles) t.textContent = g.name;
     const now = g.voice.find(c => c.id === g.current);
     const min = g.since ? Math.floor((Date.now() - g.since) / 60000) : 0;
+    const afkOn = g.afkMode !== false;
+    v._afkMode = afkOn;
+    v.afkBtn.textContent = afkOn ? 'AFK Mode: ON' : 'AFK Mode: OFF';
+    v.afkBtn.className = afkOn ? 'btn secondary' : 'btn';
+    v.afkBtn.title = afkOn ? 'Click to pause AFK auto-rejoin while testing music' : 'Click to resume muted AFK voice mode';
     v.homeInfo.textContent = now
-      ? `Connected in ${now.name} · ${Math.floor(min / 60)}h ${min % 60}m · ${g.drops} disconnects · ${g.memberCount} members`
-      : `Not in voice · ${g.memberCount} members`;
+      ? `Connected in ${now.name} · ${Math.floor(min / 60)}h ${min % 60}m · ${g.drops} disconnects · AFK ${afkOn ? 'ON' : 'OFF'} · ${g.memberCount} members`
+      : `Not in voice · AFK ${afkOn ? 'ON' : 'OFF'} · ${g.memberCount} members`;
     v.homeMembers.textContent = now ? 'With: ' + (g.members.join(', ') || 'nobody else') : '';
 
     fillSelect(v.voice, g.saved, g.voice);
@@ -4072,12 +4104,22 @@ function renderMusicPage(d) {
   const online = Boolean(d.online && guild);
 
   $('musicPlayBtn').disabled = !online;
+  $('musicPrevBtn').disabled = !online;
   $('musicPauseBtn').disabled = !online || !m.current;
   $('musicSkipBtn').disabled = !online || !m.current;
+  $('musicReplayBtn').disabled = !online || !m.current;
   $('musicStopBtn').disabled = !online || (!m.current && !(m.queue || []).length);
   $('musicShuffleBtn').disabled = !online || (m.queue || []).length < 2;
   $('musicLoopBtn').disabled = !online;
+  $('musicAutoplayBtn').disabled = !online;
+  $('music247Btn').disabled = !online;
+  $('musicFilterSel').disabled = !online;
   $('musicLoopBtn').textContent = `Loop: ${m.loop === 'track' ? 'Track' : m.loop === 'queue' ? 'Queue' : 'Off'}`;
+  $('musicAutoplayBtn').textContent = `Autoplay: ${m.autoplay ? 'On' : 'Off'}`;
+  $('musicAutoplayBtn').className = m.autoplay ? 'btn sm' : 'btn secondary sm';
+  $('music247Btn').textContent = `24/7: ${m.stay247 ? 'On' : 'Off'}`;
+  $('music247Btn').className = m.stay247 ? 'btn sm' : 'btn secondary sm';
+  $('musicFilterSel').value = m.filter || 'off';
   $('musicPauseBtn').textContent = m.paused ? 'Resume' : 'Pause';
   if (document.activeElement !== $('musicVolume')) {
     $('musicVolume').value = String(m.volume ?? 80);
@@ -4230,10 +4272,15 @@ $('musicPlayBtn').onclick = async () => {
   }
 };
 $('musicQuery').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('musicPlayBtn').click(); } };
+$('musicPrevBtn').onclick = () => musicControl('previous');
 $('musicPauseBtn').onclick = () => musicControl('toggle');
 $('musicSkipBtn').onclick = () => musicControl('skip');
+$('musicReplayBtn').onclick = () => musicControl('replay');
 $('musicShuffleBtn').onclick = () => musicControl('shuffle');
 $('musicLoopBtn').onclick = () => musicControl('loop');
+$('musicAutoplayBtn').onclick = () => musicControl('autoplay');
+$('music247Btn').onclick = () => musicControl('247');
+$('musicFilterSel').onchange = () => musicControl('filter', $('musicFilterSel').value);
 $('musicStopBtn').onclick = () => musicControl('stop');
 $('musicVolume').oninput = () => { $('musicVolLabel').textContent = $('musicVolume').value + '%'; };
 $('musicVolume').onchange = () => musicControl('volume', Number($('musicVolume').value));

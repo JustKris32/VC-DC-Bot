@@ -246,6 +246,13 @@ const commands = [
     )),
   command('prefix', 'View or change the text command prefix for this server')
     .addStringOption(o => o.setName('value').setDescription('New prefix, e.g. ! or ? or . (max 5 chars)').setMaxLength(5)),
+  command('afkmode', 'Toggle bot VC AFK auto-join mode on or off (for music testing)')
+    .addStringOption(o => o.setName('state').setDescription('Turn AFK mode on, off, or check status')
+      .addChoices(
+        { name: 'On (auto-stay muted in AFK VC)', value: 'on' },
+        { name: 'Off (disable auto-rejoin for music)', value: 'off' },
+        { name: 'Status', value: 'status' },
+      )),
   ...fun.commands,
   ...fun.contextCommands,
   chess.chessCommand,
@@ -276,9 +283,40 @@ function clearReconnect(guildId) {
   }
 }
 
+const isAfkMode = guildId => settings(guildId).afkMode !== false;
+
+async function announceMusic(guildId, channelId, payload) {
+  const guild = client.guilds.cache.get(guildId);
+  if (!guild || !channelId) return false;
+  return post(guild, channelId, payload);
+}
+
+async function setAfkMode(guild, enabled) {
+  const s = settings(guild.id);
+  const next = Boolean(enabled);
+  s.afkMode = next;
+  if (!next) {
+    clearReconnect(guild.id);
+    reconnectAttempts.delete(guild.id);
+    save();
+    if (!music.isMusicActive(guild.id) && !music.is247(guild.id)) {
+      disconnect(guild.id);
+    }
+    log(`AFK mode turned OFF in ${guild.name}`, 'voice');
+  } else {
+    if (s.channel) s.active = true;
+    save();
+    log(`AFK mode turned ON in ${guild.name}`, 'voice');
+    if (s.channel && !music.isMusicActive(guild.id)) {
+      await ensure(guild);
+    }
+  }
+  return next;
+}
+
 function scheduleReconnect(guild, reason = 'disconnected', immediate = false) {
   const s = settings(guild.id);
-  if (!s.active || !s.channel) return;
+  if (!isAfkMode(guild.id) || !s.active || !s.channel || music.isMusicActive(guild.id) || music.is247(guild.id)) return;
   if (reconnectTimers.has(guild.id)) {
     if (!immediate) return;
     clearReconnect(guild.id);
@@ -291,7 +329,8 @@ function scheduleReconnect(guild, reason = 'disconnected', immediate = false) {
   log(`Scheduled VC rejoin in ${guild.name} in ${Math.round(delay / 1000 * 10) / 10}s (${reason})`, 'voice');
   const timer = setTimeout(() => {
     reconnectTimers.delete(guild.id);
-    if (!settings(guild.id).active || !settings(guild.id).channel) return;
+    const cur = settings(guild.id);
+    if (!isAfkMode(guild.id) || !cur.active || !cur.channel || music.isMusicActive(guild.id) || music.is247(guild.id)) return;
     ensure(guild).catch(err => log(`Rejoin attempt failed in ${guild.name}: ${err.message}`, 'error'));
   }, delay);
   if (typeof timer.unref === 'function') timer.unref();
@@ -310,10 +349,14 @@ async function markVoiceDrop(guild, text) {
 function restoreAfkAfterMusic(guildId) {
   const guild = client.guilds.cache.get(guildId);
   if (!guild) return;
-  const s = settings(guildId);
-  if (!s.active || !s.channel) return;
   setTimeout(() => {
-    if (music.isMusicActive(guildId)) return;
+    if (music.isMusicActive(guildId) || music.is247(guildId)) return;
+    const s = settings(guildId);
+    if (!isAfkMode(guildId)) {
+      disconnect(guildId);
+      return;
+    }
+    if (!s.active || !s.channel) return;
     since.delete(guildId);
     ensure(guild).catch(() => {});
   }, 1500).unref?.();
@@ -321,7 +364,7 @@ function restoreAfkAfterMusic(guildId) {
 
 async function ensure(guild) {
   const { channel: channelId, active } = settings(guild.id);
-  if (!active || !channelId || busy.has(guild.id) || music.isMusicActive(guild.id)) return;
+  if (!isAfkMode(guild.id) || !active || !channelId || busy.has(guild.id) || music.isMusicActive(guild.id) || music.is247(guild.id)) return;
 
   let connection = getVoiceConnection(guild.id);
   if (connection?.state.status === VoiceConnectionStatus.Ready &&
@@ -426,6 +469,7 @@ async function join(guild, channel) {
   if (s.channel !== channel.id) since.delete(guild.id);
   s.channel = channel.id;
   s.active = true;
+  s.afkMode = true;
   save();
   await ensure(guild);
   return true;
@@ -561,7 +605,7 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
   const guild = newState.guild || oldState.guild;
   if (!guild) return;
   const s = settings(guild.id);
-  if (!s.active || !s.channel || busy.has(guild.id) || music.isMusicActive(guild.id)) return;
+  if (!isAfkMode(guild.id) || !s.active || !s.channel || busy.has(guild.id) || music.isMusicActive(guild.id) || music.is247(guild.id)) return;
 
   // Bot was kicked/disconnected or moved to a different voice channel — rejoin immediately
   if (!newState.channelId) {
@@ -603,7 +647,7 @@ client.on(Events.InteractionCreate, async i => {
     });
   }
   if ((i.isButton() || i.isStringSelectMenu()) && String(i.customId || '').startsWith('music:')) {
-    return music.handleComponent(i, { log, onFinishCallback: restoreAfkAfterMusic }).catch(err => {
+    return music.handleComponent(i, { log, onFinishCallback: restoreAfkAfterMusic, announceFn: announceMusic }).catch(err => {
       log(`Music interaction failed: ${err.message}`, 'error');
     });
   }
@@ -621,7 +665,7 @@ client.on(Events.InteractionCreate, async i => {
 
   if (i.commandName === 'music') {
     trackCommand('music');
-    return music.handleSlash(i, { log, onFinishCallback: restoreAfkAfterMusic }).catch(err => {
+    return music.handleSlash(i, { log, onFinishCallback: restoreAfkAfterMusic, announceFn: announceMusic }).catch(err => {
       log(`Command /music failed: ${err.message}`, 'error');
     });
   }
@@ -771,6 +815,17 @@ client.on(Events.InteractionCreate, async i => {
     s.prefix = next;
     save();
     return i.editReply(`Prefix updated to \`${next}\`! Try \`${next}help\` or \`${next}play <song>\`.`);
+  }
+  if (name === 'afkmode') {
+    const state = i.options.getString('state') || 'status';
+    if (state === 'status') {
+      const enabled = isAfkMode(i.guildId);
+      return i.editReply(`Bot VC AFK Mode is currently **${enabled ? 'ON' : 'OFF'}**. Use \`/afkmode on\` or \`/afkmode off\` to toggle.`);
+    }
+    const enabled = await setAfkMode(i.guild, state === 'on');
+    return i.editReply(enabled
+      ? 'Bot VC **AFK Mode is now ON** — I will stay muted in your saved AFK voice channel and rejoin if kicked.'
+      : 'Bot VC **AFK Mode is now OFF** — I will not force-rejoin the AFK channel, so you can freely test music.');
   }
 });
 
@@ -1051,10 +1106,16 @@ client.on(Events.MessageCreate, async message => {
       const spaceIdx = rest.search(/\s/);
       const cmd = (spaceIdx === -1 ? rest : rest.slice(0, spaceIdx)).toLowerCase();
       const argsText = spaceIdx === -1 ? '' : rest.slice(spaceIdx + 1).trim();
-      const musicAliases = new Set(['play', 'p', 'radio', 'lyrics', 'ly', 'pause', 'resume', 'unpause', 'skip', 's', 'next', 'stop', 'dc', 'queue', 'q', 'np', 'nowplaying', 'vol', 'volume', 'loop', 'shuffle', 'clear', 'remove', 'rm']);
+      const musicAliases = new Set([
+        'play', 'p', 'radio', 'lyrics', 'ly', 'pause', 'resume', 'unpause', 'skip', 's', 'next',
+        'previous', 'prev', 'back', 'replay', 'restart', 'stop', 'dc', 'disconnect', 'leave',
+        'queue', 'q', 'np', 'nowplaying', 'vol', 'volume', 'loop', 'shuffle', 'clear', 'clearqueue',
+        'remove', 'rm', 'skipto', 'jump', 'move', 'removedupes', 'dedupe', 'seek', 'filter', 'fx',
+        'autoplay', '247', '24/7', 'grab', 'save',
+      ]);
       if (musicAliases.has(cmd)) {
         trackCommand(`prefix:${cmd}`);
-        await music.handlePrefix(message, cmd, argsText, { log, onFinishCallback: restoreAfkAfterMusic }).catch(err => {
+        await music.handlePrefix(message, cmd, argsText, { log, onFinishCallback: restoreAfkAfterMusic, announceFn: announceMusic }).catch(err => {
           log(`Prefix ${prefix}${cmd} failed: ${err.message}`, 'error');
         });
       } else if (cmd === 'help' || cmd === 'commands') {
@@ -1062,11 +1123,27 @@ client.on(Events.MessageCreate, async message => {
           .setColor(0x5865f2)
           .setTitle(`Commands · Prefix: ${prefix}`)
           .setDescription([
-            `**Music** — \`${prefix}play <song/URL>\` (YouTube, Spotify, Deezer, Apple Music, SoundCloud), \`${prefix}radio\`, \`${prefix}lyrics [song]\`, \`${prefix}pause\`, \`${prefix}resume\`, \`${prefix}skip\`, \`${prefix}stop\`, \`${prefix}queue\`, \`${prefix}np\`, \`${prefix}vol <0-150>\`, \`${prefix}loop <off|track|queue>\`, \`${prefix}shuffle\``,
+            `**Music** — \`${prefix}play <song/URL>\`, \`${prefix}radio\`, \`${prefix}lyrics [song]\`, \`${prefix}pause\`, \`${prefix}resume\`, \`${prefix}skip\`, \`${prefix}prev\`, \`${prefix}replay\`, \`${prefix}stop\`, \`${prefix}queue\`, \`${prefix}np\`, \`${prefix}vol <0-150>\`, \`${prefix}loop <off|track|queue>\`, \`${prefix}shuffle\``,
+            `**Music Extras** — \`${prefix}seek <mm:ss>\`, \`${prefix}skipto <#>\`, \`${prefix}move <from> <to>\`, \`${prefix}removedupes\`, \`${prefix}filter <off|bassboost|nightcore|vaporwave|8d|karaoke|treble|slowed>\`, \`${prefix}autoplay\`, \`${prefix}247\`, \`${prefix}grab\``,
             `**Games** — \`/chess\`, \`/connect4\`, \`/checkers\`, \`/othello\`, \`/tictactoe\`, \`/activity\``,
-            `**Utility** — \`${prefix}ping\`, \`${prefix}status\`, \`${prefix}prefix [new]\``,
+            `**Utility** — \`${prefix}ping\`, \`${prefix}status\`, \`${prefix}prefix [new]\`, \`${prefix}afkmode [on|off]\``,
           ].join('\n\n'));
         await message.reply({ embeds: [emb], allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+      } else if (cmd === 'afkmode' || cmd === 'vcmode') {
+        const arg = argsText.toLowerCase();
+        if (!arg || arg === 'status') {
+          await answer(`Bot VC AFK Mode is currently **${isAfkMode(guild.id) ? 'ON' : 'OFF'}**. Use \`${prefix}afkmode on\` or \`${prefix}afkmode off\`.`);
+        } else if (!isOwner) {
+          await answer('Only the owner can toggle bot VC AFK mode.');
+        } else if (arg === 'on' || arg === 'enable' || arg === 'true') {
+          await setAfkMode(guild, true);
+          await answer('Bot VC **AFK Mode is now ON** — I will stay muted in the saved AFK channel.');
+        } else if (arg === 'off' || arg === 'disable' || arg === 'false') {
+          await setAfkMode(guild, false);
+          await answer('Bot VC **AFK Mode is now OFF** — auto-rejoin paused so you can test music freely.');
+        } else {
+          await answer(`Use \`${prefix}afkmode on\`, \`${prefix}afkmode off\`, or \`${prefix}afkmode status\`.`);
+        }
       } else if (cmd === 'ping') {
         const wsPing = client.ws?.ping >= 0 ? Math.round(client.ws.ping) : '—';
         await answer(`🏓 Pong! Gateway ping: **${wsPing}ms**`);
@@ -1075,6 +1152,7 @@ client.on(Events.MessageCreate, async message => {
         const start = since.get(guild.id);
         await answer([
           start ? `In <#${s.channel}> for ${duration(Date.now() - start)}` : 'Not in voice',
+          `AFK Mode: **${isAfkMode(guild.id) ? 'ON' : 'OFF'}**`,
           `Prefix: \`${prefix}\``,
           `Ping: ${client.ws?.ping >= 0 ? Math.round(client.ws.ping) + 'ms' : '—'}`,
           `Commands run: ${config.stats.totalCommands || 0}`,
@@ -1364,10 +1442,13 @@ const status = () => {
           joinAt: s.joinAt || '',
           leaveAt: s.leaveAt || '',
         },
+        afkMode: isAfkMode(g.id),
+        music247: music.is247(g.id),
         music: music.summaryForGuild(g.id),
       };
     }),
     activities: DISCORD_ACTIVITIES,
+    audioFilters: Object.keys(music.AUDIO_FILTERS || {}),
     radioStations: music.RADIO_STATIONS.map(({ key, name, artist }) => ({ key, name, artist })),
   };
 };
@@ -1520,19 +1601,19 @@ async function handleActivityLaunch(i, type, gameId) {
 
   if (directUrl) {
     const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setLabel('Open Interactive Board').setStyle(ButtonStyle.Link).setURL(directUrl).setEmoji('♟️'),
+      new ButtonBuilder().setLabel('Open on Phone / Browser').setStyle(ButtonStyle.Link).setURL(directUrl).setEmoji('📱'),
     );
     return i.reply({
       content: clientId && clientSecret
-        ? 'Could not launch the embedded Discord Activity here — tap below to play on the fullscreen interactive board (moves still sync back to chat!).'
-        : 'Open the fullscreen interactive board below — moves sync right back to this message!',
+        ? 'Your Discord client/phone OS doesn’t support launching this Activity inline — tap below to play fullscreen in your browser (moves still sync right back to chat!).'
+        : 'Open the fullscreen interactive board below — works on phones & desktop, and moves sync right back to this message!',
       components: [row],
       flags: MessageFlags.Ephemeral,
     });
   }
 
   return i.reply({
-    content: 'To enable **Play on board**, set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` (and enable **Activities** + URL Mapping `/` in the Discord Developer Portal), or set `PUBLIC_URL` on Railway.',
+    content: 'Your Discord client/phone OS does not support launching this Activity inline. To enable the mobile/browser fallback link too, set `PUBLIC_URL` on Railway (or `DISCORD_CLIENT_ID` + `DISCORD_CLIENT_SECRET` with Activities enabled).',
     flags: MessageFlags.Ephemeral,
   });
 }
@@ -2498,7 +2579,7 @@ async function handle(req, res) {
     try {
       const tracks = await music.resolveTracks(query, body.actor || 'Dashboard', 1);
       if (!tracks.length) return send(res, 400, { error: 'No playable track found. Try a radio station or direct audio URL.' });
-      const resPlay = await music.enqueueAndPlay({ guild, voiceChannel: vc, track: tracks[0], logFn: log, onFinishCallback: restoreAfkAfterMusic });
+      const resPlay = await music.enqueueAndPlay({ guild, voiceChannel: vc, track: tracks[0], textChannelId: body.textChannelId || settings(guild.id).alerts || null, logFn: log, onFinishCallback: restoreAfkAfterMusic, announceFn: announceMusic });
       return send(res, 200, { ...status(), queued: resPlay.queued, track: tracks[0].title });
     } catch (err) {
       return send(res, 400, { error: err.message || 'Could not play track.' });
@@ -2513,7 +2594,7 @@ async function handle(req, res) {
     const station = music.RADIO_STATIONS.find(r => r.key === body.station) || music.RADIO_STATIONS[0];
     try {
       const track = { title: station.name, artist: station.artist, url: station.url, source: 'direct', durationSec: 0, live: true, thumbnail: null, requestedBy: 'Dashboard' };
-      const resPlay = await music.enqueueAndPlay({ guild, voiceChannel: vc, track, logFn: log, onFinishCallback: restoreAfkAfterMusic });
+      const resPlay = await music.enqueueAndPlay({ guild, voiceChannel: vc, track, textChannelId: body.textChannelId || settings(guild.id).alerts || null, logFn: log, onFinishCallback: restoreAfkAfterMusic, announceFn: announceMusic });
       return send(res, 200, { ...status(), queued: resPlay.queued, track: track.title });
     } catch (err) {
       return send(res, 400, { error: err.message || 'Could not start radio.' });
@@ -2526,6 +2607,7 @@ async function handle(req, res) {
     const st = music.getState(guild.id);
     st.logFn = log;
     st.onFinishCallback = restoreAfkAfterMusic;
+    st.announceFn = announceMusic;
     const msg = music.applyControl(st, String(body.action || ''), body.value);
     return send(res, 200, { ...status(), message: msg.replace(/\*\*/g, '') });
   }
@@ -2644,6 +2726,8 @@ async function handle(req, res) {
     leave(guild.id);
   } else if (p === '/api/rejoin') {
     error = await rejoin(guild);
+  } else if (p === '/api/afk/mode') {
+    await setAfkMode(guild, body.enabled !== false);
   } else if (p === '/api/settings') {
     error = update(guild, body.changes || {});
   } else if (p === '/api/remindnow') {
