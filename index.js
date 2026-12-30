@@ -5,7 +5,8 @@ const http = require('http');
 const crypto = require('crypto');
 const {
   Client, GatewayIntentBits, Events, ChannelType, MessageFlags, ActivityType, Partials, EmbedBuilder,
-  AttachmentBuilder, PermissionFlagsBits, SlashCommandBuilder,
+  AttachmentBuilder, PermissionFlagsBits, SlashCommandBuilder, InviteTargetType,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle,
 } = require('discord.js');
 const {
   joinVoiceChannel, getVoiceConnection, entersState, VoiceConnectionStatus,
@@ -14,6 +15,22 @@ const fun = require('./fun');
 const chess = require('./chess');
 const boardgames = require('./boardgames');
 const aiMemory = require('./aiMemory');
+const music = require('./music');
+
+const DISCORD_ACTIVITIES = [
+  { key: 'chess', name: 'Chess in the Park', appId: '832012774040141894', desc: 'Interactive built-in Discord Chess board inside Voice Channel' },
+  { key: 'checkers', name: 'Checkers in the Park', appId: '832013003968348200', desc: 'Interactive built-in Discord Checkers inside Voice Channel' },
+  { key: 'watch', name: 'Watch Together', appId: '880218394199220334', desc: 'Watch YouTube videos together inside Voice Channel' },
+  { key: 'poker', name: 'Poker Night', appId: '755827207812677713', desc: 'Texas Hold’em Poker with friends in Voice Channel' },
+  { key: 'putt', name: 'Putt Party', appId: '945737671223947305', desc: 'Mini-golf multiplayer game in Voice Channel' },
+];
+
+const activityCommand = new SlashCommandBuilder()
+  .setName('activity')
+  .setDescription('Launch an interactive Discord game/activity right inside a voice channel')
+  .addStringOption(o => o.setName('game').setDescription('Pick an activity').setRequired(true)
+    .addChoices(...DISCORD_ACTIVITIES.map(a => ({ name: a.name, value: a.key }))))
+  .addChannelOption(o => o.setName('channel').setDescription('Voice channel (defaults to yours or the AFK channel)').addChannelTypes(ChannelType.GuildVoice));
 
 // Store config.json in DATA_DIR (or legacy RAILWAY_VOLUME_MOUNT_PATH), defaulting to the app directory
 const DATA_DIR = process.env.DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || __dirname;
@@ -229,6 +246,8 @@ const commands = [
   ...fun.contextCommands,
   chess.chessCommand,
   ...boardgames.boardCommands,
+  music.musicCommand,
+  activityCommand,
 ].map(c => c.toJSON());
 
 const busy = new Set();
@@ -284,13 +303,34 @@ async function markVoiceDrop(guild, text) {
   return true;
 }
 
+function restoreAfkAfterMusic(guildId) {
+  const guild = client.guilds.cache.get(guildId);
+  if (!guild) return;
+  const s = settings(guildId);
+  if (!s.active || !s.channel) return;
+  setTimeout(() => {
+    if (music.isMusicActive(guildId)) return;
+    since.delete(guildId);
+    ensure(guild).catch(() => {});
+  }, 1500).unref?.();
+}
+
 async function ensure(guild) {
   const { channel: channelId, active } = settings(guild.id);
-  if (!active || !channelId || busy.has(guild.id)) return;
+  if (!active || !channelId || busy.has(guild.id) || music.isMusicActive(guild.id)) return;
 
   let connection = getVoiceConnection(guild.id);
   if (connection?.state.status === VoiceConnectionStatus.Ready &&
       guild.members.me?.voice.channelId === channelId) {
+    // Returning from music mode in the same VC: re-mute self and stay self-deafened (never touching serverDeaf)
+    const meVoice = guild.members.me?.voice;
+    if (meVoice?.selfMute !== true || meVoice?.selfDeaf !== true) {
+      connection.rejoin({
+        channelId,
+        selfMute: true,
+        selfDeaf: true,
+      });
+    }
     clearReconnect(guild.id);
     reconnectAttempts.delete(guild.id);
     return;
@@ -517,7 +557,7 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
   const guild = newState.guild || oldState.guild;
   if (!guild) return;
   const s = settings(guild.id);
-  if (!s.active || !s.channel || busy.has(guild.id)) return;
+  if (!s.active || !s.channel || busy.has(guild.id) || music.isMusicActive(guild.id)) return;
 
   // Bot was kicked/disconnected or moved to a different voice channel — rejoin immediately
   if (!newState.channelId) {
@@ -546,9 +586,21 @@ client.on(Events.MessageDelete, message => {
 });
 
 client.on(Events.InteractionCreate, async i => {
+  if (i.isButton() && /^(chess|bg):launch:/.test(String(i.customId || ''))) {
+    const [prefix, , gameId] = String(i.customId).split(':');
+    const gameType = prefix === 'chess' ? 'chess' : (boardgames.activeBoardGames.get(gameId)?.type || 'connect4');
+    return handleActivityLaunch(i, gameType, gameId).catch(err => {
+      log(`Activity launch failed: ${err.message}`, 'error');
+    });
+  }
   if ((i.isButton() || i.isStringSelectMenu() || i.isModalSubmit()) && String(i.customId || '').startsWith('chess:')) {
     return chess.handleComponent(i, { config, save }).catch(err => {
       log(`Chess interaction failed: ${err.message}`, 'error');
+    });
+  }
+  if ((i.isButton() || i.isStringSelectMenu()) && String(i.customId || '').startsWith('music:')) {
+    return music.handleComponent(i, { log, onFinishCallback: restoreAfkAfterMusic }).catch(err => {
+      log(`Music interaction failed: ${err.message}`, 'error');
     });
   }
   if ((i.isButton() || i.isStringSelectMenu()) && String(i.customId || '').startsWith('bg:')) {
@@ -563,6 +615,42 @@ client.on(Events.InteractionCreate, async i => {
   }
   if (!i.isChatInputCommand() || !i.inGuild()) return;
 
+  if (i.commandName === 'music') {
+    trackCommand('music');
+    return music.handleSlash(i, { log, onFinishCallback: restoreAfkAfterMusic }).catch(err => {
+      log(`Command /music failed: ${err.message}`, 'error');
+    });
+  }
+  if (i.commandName === 'activity') {
+    trackCommand('activity');
+    const gameKey = i.options.getString('game', true);
+    const act = DISCORD_ACTIVITIES.find(a => a.key === gameKey) || DISCORD_ACTIVITIES[0];
+    const vc = i.options.getChannel('channel')
+      || i.member?.voice?.channel
+      || (settings(i.guildId).channel ? i.guild.channels.cache.get(settings(i.guildId).channel) : null);
+    if (!vc || vc.type !== ChannelType.GuildVoice) {
+      return i.reply({ content: 'Join a voice channel first or pick one in the `channel` option!', flags: MessageFlags.Ephemeral });
+    }
+    try {
+      const invite = await vc.createInvite({
+        targetType: InviteTargetType.EmbeddedApplication,
+        targetApplication: act.appId,
+        maxAge: 3600,
+        maxUses: 0,
+        reason: `Launched ${act.name} via /activity`,
+      });
+      const emb = new EmbedBuilder()
+        .setColor(0x5865f2)
+        .setTitle(`🎮 ${act.name}`)
+        .setDescription(`${act.desc}\n\nClick the button below to jump straight into **${act.name}** inside <#${vc.id}>!`);
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setLabel(`Launch ${act.name}`).setStyle(ButtonStyle.Link).setURL(invite.url).setEmoji('🎮')
+      );
+      return i.reply({ embeds: [emb], components: [row], allowedMentions: { parse: [] } });
+    } catch (err) {
+      return i.reply({ content: `Could not create activity invite (bot needs **Create Invite** permission in <#${vc.id}>): ${err.message}`, flags: MessageFlags.Ephemeral });
+    }
+  }
   if (i.commandName === 'chess') {
     return chess.handleSlash(i, { config, save, trackCommand }).catch(err => {
       log(`Command /chess failed: ${err.message}`, 'error');
@@ -1204,8 +1292,11 @@ const status = () => {
           joinAt: s.joinAt || '',
           leaveAt: s.leaveAt || '',
         },
+        music: music.summaryForGuild(g.id),
       };
     }),
+    activities: DISCORD_ACTIVITIES,
+    radioStations: music.RADIO_STATIONS.map(({ key, name, artist }) => ({ key, name, artist })),
   };
 };
 
@@ -1217,12 +1308,545 @@ function lockedOut(ip) {
   return failures.get(ip)?.count >= 10;
 }
 
+// ---- DisChess-style Fullscreen Activity helpers ----
+const ACTIVITY_SECRET = crypto
+  .createHash('sha256')
+  .update(process.env.ACTIVITY_SECRET || process.env.DISCORD_CLIENT_SECRET || process.env.DISCORD_TOKEN || crypto.randomBytes(32))
+  .digest();
+const SDK_ROOT = path.resolve(__dirname, 'node_modules/@discord/embedded-app-sdk/output');
+const ALLOWED_REACTIONS = new Set(['👏', '🔥', '😮', '😂', '😭', '🤔', '😬', '🤝']);
+const ACTIVITY_GAMES = new Set(['chess', 'connect4', 'checkers', 'othello', 'tictactoe']);
+const gameReactions = new Map(); // gameId -> { emoji, at, by }
+const oauthUserCache = new Map(); // tokenHash -> { user, expiresAt }
+
+function getPublicBaseUrl() {
+  const explicit = String(process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(explicit)) return explicit;
+  const railway = String(process.env.RAILWAY_PUBLIC_DOMAIN || '').trim().replace(/\/+$/, '');
+  if (railway) return railway.startsWith('http') ? railway : `https://${railway}`;
+  return '';
+}
+
+function signGame(type, id) {
+  return crypto
+    .createHmac('sha256', ACTIVITY_SECRET)
+    .update(`${type}:${id}`)
+    .digest('base64url')
+    .slice(0, 24);
+}
+
+function verifyGameSig(type, id, sig) {
+  const given = String(sig || '');
+  if (!given) return false;
+  const expected = signGame(type, id);
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function getBearerToken(req) {
+  const auth = String(req.headers.authorization || '');
+  const m = auth.match(/^Bearer\s+(\S+)$/i);
+  return m ? m[1] : '';
+}
+
+async function getDiscordUserFromToken(token) {
+  if (!token) return null;
+  const key = crypto.createHash('sha256').update(token).digest('hex');
+  const cached = oauthUserCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.user;
+  try {
+    const r = await fetch('https://discord.com/api/users/@me', {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!r.ok) return null;
+    const u = await r.json();
+    if (!u?.id) return null;
+    const user = {
+      id: String(u.id),
+      name: String(u.global_name || u.username || 'Player').slice(0, 32),
+      avatar: u.avatar ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=64` : '',
+    };
+    oauthUserCache.set(key, { user, expiresAt: Date.now() + 5 * 60_000 });
+    if (oauthUserCache.size > 200) oauthUserCache.delete(oauthUserCache.keys().next().value);
+    return user;
+  } catch {
+    return null;
+  }
+}
+
+async function canAccessActivityGame(req, type, id, sig) {
+  if (verifyGameSig(type, id, sig)) return { ok: true, user: await getDiscordUserFromToken(getBearerToken(req)) };
+  const user = await getDiscordUserFromToken(getBearerToken(req));
+  if (user) return { ok: true, user };
+  return { ok: false, user: null };
+}
+
+function findActivityGame(type, id) {
+  const gid = String(id || '').trim();
+  if (!gid) return null;
+  if (type === 'chess') {
+    const g = chess.activeGames.get(gid) || webChessGames.get(gid);
+    return g ? { type: 'chess', game: g, isDiscord: chess.activeGames.has(gid) } : null;
+  }
+  const g = boardgames.activeBoardGames.get(gid) || webBoardGames.get(gid);
+  return g ? { type: g.type, game: g, isDiscord: boardgames.activeBoardGames.has(gid) } : null;
+}
+
+function buildActivityResponse(type, g) {
+  const sig = signGame(type, g.id);
+  const lastReaction = gameReactions.get(g.id) || null;
+  if (type === 'chess') {
+    const cs = g.clientState();
+    const lastHist = Array.isArray(g.history) && g.history.length ? g.history[g.history.length - 1] : null;
+    cs.lastMove = lastHist ? { from: lastHist.from, to: lastHist.to } : null;
+    cs.aiWarning = g.aiWarning || '';
+    cs.evolutionNotice = g.evolutionNotice || '';
+    return { type: 'chess', id: g.id, sig, game: cs, lastReaction };
+  }
+  const cs = boardgames.clientState(g);
+  if (cs.counts) cs.scores = { p1: cs.counts.b, p2: cs.counts.w };
+  cs.aiWarning = g.aiWarning || '';
+  cs.evolutionNotice = g.evolutionNotice || '';
+  return { type: g.type, id: g.id, sig, game: cs, lastReaction };
+}
+
+async function syncDiscordGameMessage(type, g) {
+  if (!g?.guildId || !g?.channelId || !g?.messageId || !client.isReady()) return;
+  try {
+    const guild = client.guilds.cache.get(g.guildId) || await client.guilds.fetch(g.guildId).catch(() => null);
+    if (!guild) return;
+    const ch = guild.channels.cache.get(g.channelId) || await guild.channels.fetch(g.channelId).catch(() => null);
+    if (!ch?.messages?.fetch) return;
+    const msg = await ch.messages.fetch(g.messageId).catch(() => null);
+    if (!msg?.edit) return;
+    const payload = type === 'chess'
+      ? chess.buildDiscordPayload(g)
+      : boardgames.buildDiscordPayload(g);
+    await msg.edit(payload).catch(() => {});
+  } catch {}
+}
+
+async function handleActivityLaunch(i, type, gameId) {
+  const clientId = String(process.env.DISCORD_CLIENT_ID || '').trim();
+  const clientSecret = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
+  const publicBase = getPublicBaseUrl();
+  const sig = signGame(type, gameId);
+  const directUrl = publicBase
+    ? `${publicBase}/play?type=${encodeURIComponent(type)}&id=${encodeURIComponent(gameId)}&sig=${encodeURIComponent(sig)}`
+    : '';
+
+  if (clientId && clientSecret && typeof i.launchActivity === 'function') {
+    try {
+      await i.launchActivity();
+      return;
+    } catch (err) {
+      log(`launchActivity() fallback for ${type}:${gameId}: ${err.message}`, 'info');
+    }
+  }
+
+  if (directUrl) {
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setLabel('Open Interactive Board').setStyle(ButtonStyle.Link).setURL(directUrl).setEmoji('♟️'),
+    );
+    return i.reply({
+      content: clientId && clientSecret
+        ? 'Could not launch the embedded Discord Activity here — tap below to play on the fullscreen interactive board (moves still sync back to chat!).'
+        : 'Open the fullscreen interactive board below — moves sync right back to this message!',
+      components: [row],
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  return i.reply({
+    content: 'To enable **Play on board**, set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` (and enable **Activities** + URL Mapping `/` in the Discord Developer Portal), or set `PUBLIC_URL` on Railway.',
+    flags: MessageFlags.Ephemeral,
+  });
+}
+
+async function readJsonBody(req, maxBytes = 50_000) {
+  let raw = '';
+  for await (const chunk of req) {
+    raw += chunk;
+    if (raw.length > maxBytes) return { error: 'Request too large.', status: 413 };
+  }
+  try {
+    return { data: JSON.parse(raw || '{}') };
+  } catch {
+    return { error: 'Invalid JSON body.', status: 400 };
+  }
+}
+
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
 
   if (req.method === 'GET' && p === '/api/health') {
     return send(res, 200, { ok: true, botOnline: Boolean(client.isReady()), uptime: Math.floor(process.uptime()) });
+  }
+
+  // ---- Public DisChess-style Activity endpoints (before Basic Auth) ----
+  if (req.method === 'GET' && (p === '/play' || p === '/play.html')) {
+    const html = fs.readFileSync(path.join(__dirname, 'play.html'));
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "frame-ancestors 'self' https://discord.com https://*.discord.com https://*.discordsays.com;",
+    });
+    return res.end(html);
+  }
+
+  if (req.method === 'GET' && p.startsWith('/discord-sdk/')) {
+    let rel;
+    try { rel = decodeURIComponent(p.slice('/discord-sdk/'.length)); } catch { return send(res, 400, { error: 'Bad path' }); }
+    if (!rel || rel.includes('\0')) return send(res, 400, { error: 'Bad path' });
+    const resolved = path.resolve(SDK_ROOT, rel);
+    if (!resolved.startsWith(SDK_ROOT + path.sep)) return send(res, 403, { error: 'Forbidden' });
+    try {
+      const stat = fs.statSync(resolved);
+      if (!stat.isFile()) return send(res, 404, { error: 'Not found' });
+      const ext = path.extname(resolved).toLowerCase();
+      const mime = (ext === '.mjs' || ext === '.js') ? 'text/javascript; charset=utf-8'
+        : ext === '.json' ? 'application/json; charset=utf-8'
+        : 'application/octet-stream';
+      res.writeHead(200, {
+        'Content-Type': mime,
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return res.end(fs.readFileSync(resolved));
+    } catch {
+      return send(res, 404, { error: 'Not found' });
+    }
+  }
+
+  if (req.method === 'GET' && p === '/api/activity/config') {
+    const clientId = String(process.env.DISCORD_CLIENT_ID || '').trim();
+    const hasSecret = Boolean(String(process.env.DISCORD_CLIENT_SECRET || '').trim());
+    return send(res, 200, {
+      clientId,
+      publicUrl: getPublicBaseUrl(),
+      activityEnabled: Boolean(clientId && hasSecret),
+    });
+  }
+
+  if (req.method === 'POST' && p === '/api/token') {
+    const clientId = String(process.env.DISCORD_CLIENT_ID || '').trim();
+    const clientSecret = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
+    if (!clientId || !clientSecret) {
+      return send(res, 503, { error: 'DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET are not configured on the server.' });
+    }
+    const parsed = await readJsonBody(req, 8_000);
+    if (parsed.error) return send(res, parsed.status, { error: parsed.error });
+    const code = String(parsed.data?.code || '').trim();
+    if (!code || code.length > 512) return send(res, 400, { error: 'Missing OAuth code.' });
+    try {
+      const form = new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        grant_type: 'authorization_code',
+        code,
+      });
+      const r = await fetch('https://discord.com/api/oauth2/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form,
+        signal: AbortSignal.timeout(10_000),
+      });
+      const tok = await r.json().catch(() => ({}));
+      if (!r.ok || !tok.access_token) {
+        return send(res, 400, { error: 'Discord token exchange failed.' });
+      }
+      return send(res, 200, { access_token: tok.access_token });
+    } catch {
+      return send(res, 502, { error: 'Could not reach Discord OAuth.' });
+    }
+  }
+
+  if (req.method === 'GET' && p === '/api/activity/games') {
+    const chId = String(url.searchParams.get('channelId') || '').trim();
+    if (!chId) return send(res, 200, { games: [] });
+    const list = [];
+    for (const g of chess.activeGames.values()) {
+      if (g.channelId === chId) list.push({ type: 'chess', id: g.id, sig: signGame('chess', g.id), status: g.status, updatedAt: g.updatedAt || 0 });
+    }
+    for (const g of boardgames.activeBoardGames.values()) {
+      if (g.channelId === chId) list.push({ type: g.type, id: g.id, sig: signGame(g.type, g.id), status: g.status, updatedAt: g.updatedAt || 0 });
+    }
+    list.sort((a, b) => (b.status === 'active' ? 1 : 0) - (a.status === 'active' ? 1 : 0) || b.updatedAt - a.updatedAt);
+    return send(res, 200, { games: list.slice(0, 10) });
+  }
+
+  if (req.method === 'GET' && p === '/api/activity/game') {
+    const type = String(url.searchParams.get('type') || 'chess').trim();
+    const id = String(url.searchParams.get('id') || '').trim();
+    const sig = String(url.searchParams.get('sig') || '').trim();
+    if (!ACTIVITY_GAMES.has(type) || !id) return send(res, 400, { error: 'Missing game type or id.' });
+    const auth = await canAccessActivityGame(req, type, id, sig);
+    if (!auth.ok) return send(res, 403, { error: 'Invalid or expired game link.' });
+    const found = findActivityGame(type, id);
+    if (!found) return send(res, 404, { error: 'Game not found.' });
+    return send(res, 200, buildActivityResponse(found.type, found.game));
+  }
+
+  if (req.method === 'POST' && p.startsWith('/api/activity/game/')) {
+    const sub = p.slice('/api/activity/game/'.length);
+    const parsed = await readJsonBody(req, 50_000);
+    if (parsed.error) return send(res, parsed.status, { error: parsed.error });
+    const body = parsed.data || {};
+    const user = await getDiscordUserFromToken(getBearerToken(req));
+
+    if (sub === 'new') {
+      const type = ACTIVITY_GAMES.has(body.type) ? body.type : 'chess';
+      const difficulty = ['easy', 'medium', 'hard'].includes(body.difficulty) ? body.difficulty : 'medium';
+      const channelId = String(body.channelId || '').trim().slice(0, 32) || null;
+      const guildId = String(body.guildId || '').trim().slice(0, 32) || null;
+      const playerName = user?.name || 'You';
+      const playerId = user?.id || 'player';
+
+      if (type === 'chess') {
+        const g = new chess.ChessGame();
+        g.reset('standard');
+        g.theme = 'emerald';
+        g.aiLevel = difficulty;
+        g.aiColor = 'b';
+        g.whiteId = playerId;
+        g.blackId = 'ai';
+        g.whiteName = playerName;
+        g.blackName = difficulty === 'hard' ? 'Bot AI (GM)' : difficulty === 'easy' ? 'Bot AI (Chill)' : 'Bot AI (Club)';
+        g.flip = false;
+        g.guildId = guildId;
+        g.channelId = channelId;
+        g.aiTrace = [];
+        g.aiRecorded = false;
+        g.aiWarning = aiMemory.getWarningLine(config, 'chess', g.aiLevel);
+        g.evolutionNotice = '';
+        if (channelId && guildId) {
+          chess.activeGames.set(g.id, g);
+          chess.saveGames(config, save);
+        } else {
+          webChessGames.set(g.id, g);
+          if (webChessGames.size > 60) webChessGames.delete(webChessGames.keys().next().value);
+        }
+        return send(res, 200, buildActivityResponse('chess', g));
+      }
+
+      const g = boardgames.createGame(type, {
+        p1Id: playerId,
+        p1Name: playerName,
+        p2Id: 'ai',
+        p2Name: difficulty === 'hard' ? 'Bot AI (Hard)' : difficulty === 'easy' ? 'Bot AI (Easy)' : 'Bot AI (Club)',
+        aiLevel: difficulty,
+        guildId,
+        channelId,
+      });
+      g.aiTrace = [];
+      g.aiRecorded = false;
+      g.aiWarning = aiMemory.getWarningLine(config, type, g.aiLevel);
+      g.evolutionNotice = '';
+      if (channelId && guildId) {
+        boardgames.activeBoardGames.set(g.id, g);
+        boardgames.saveGames(config, save);
+      } else {
+        webBoardGames.set(g.id, g);
+        if (webBoardGames.size > 60) webBoardGames.delete(webBoardGames.keys().next().value);
+      }
+      return send(res, 200, buildActivityResponse(g.type, g));
+    }
+
+    const type = String(body.type || 'chess').trim();
+    const id = String(body.id || '').trim();
+    if (!ACTIVITY_GAMES.has(type) || !id) return send(res, 400, { error: 'Missing game type or id.' });
+    const auth = await canAccessActivityGame(req, type, id, body.sig);
+    if (!auth.ok) return send(res, 403, { error: 'Invalid or expired game link.' });
+    const found = findActivityGame(type, id);
+    if (!found) return send(res, 404, { error: 'Game not found.' });
+    const g = found.game;
+
+    if (sub === 'move') {
+      if (g.status !== 'active') return send(res, 400, { error: 'Game is already over.' });
+      const mv = body.move || {};
+      if (found.type === 'chess') {
+        if (user && !g.aiColor) {
+          const expectedId = g.turn === 'w' ? g.whiteId : g.blackId;
+          if (expectedId && expectedId !== 'player' && expectedId !== user.id) {
+            return send(res, 403, { error: `It's ${g.turn === 'w' ? g.whiteName : g.blackName}'s turn!` });
+          }
+        }
+        const mvInput = (typeof mv.from === 'number' && typeof mv.to === 'number')
+          ? { from: mv.from, to: mv.to, promo: mv.promo || undefined }
+          : String(mv.uci || mv || '').trim();
+        const resMove = g.move(mvInput);
+        if (resMove.error) return send(res, 400, { error: resMove.error });
+        if (g.status === 'active' && g.aiColor && g.turn === g.aiColor) {
+          const aiMove = chess.pickAiMove(g, g.aiLevel, config);
+          if (aiMove) g.move(aiMove);
+        }
+        if (g.status !== 'active' && g.aiColor && !g.aiRecorded) {
+          g.aiRecorded = true;
+          const outcome = g.winner === 'draw' || !g.winner ? 'draw' : (g.winner === g.aiColor ? 'win' : 'loss');
+          const ev = aiMemory.recordOutcome(config, save, 'chess', outcome, g.aiTrace || []);
+          if (ev.evolved && ev.notice) {
+            g.evolutionNotice = ev.notice;
+            g.commentary = `${g.commentary ? g.commentary + ' ' : ''}${ev.notice}`;
+          }
+        }
+        if (found.isDiscord) {
+          chess.saveGames(config, save);
+          syncDiscordGameMessage('chess', g);
+        }
+        return send(res, 200, buildActivityResponse('chess', g));
+      }
+
+      if (user && !g.aiSide) {
+        const expectedId = g.turn === 1 ? g.p1Id : g.p2Id;
+        if (expectedId && expectedId !== 'player' && expectedId !== 'p1' && expectedId !== 'p2' && expectedId !== user.id) {
+          return send(res, 403, { error: `It's ${g.turn === 1 ? g.p1Name : g.p2Name}'s turn!` });
+        }
+      }
+      let resMove = { ok: true };
+      if (g.type === 'connect4') resMove = boardgames.c4Move(g, mv.col);
+      else if (g.type === 'checkers') resMove = boardgames.ckMove(g, mv.from, mv.to);
+      else if (g.type === 'othello') resMove = boardgames.otMove(g, mv.sq);
+      else resMove = boardgames.tttMove(g, mv.index);
+      if (resMove.error) return send(res, 400, { error: resMove.error });
+      boardgames.applyAiTurnIfNeeded(g, config);
+      if (g.status !== 'active' && g.aiSide && !g.aiRecorded) {
+        g.aiRecorded = true;
+        const outcome = g.winner === 0 ? 'draw' : (g.winner === g.aiSide ? 'win' : 'loss');
+        const ev = aiMemory.recordOutcome(config, save, g.type, outcome, g.aiTrace || []);
+        if (ev.evolved && ev.notice) {
+          g.evolutionNotice = ev.notice;
+          g.commentary = `${g.commentary ? g.commentary + ' ' : ''}${ev.notice}`;
+        }
+      }
+      if (found.isDiscord) {
+        boardgames.saveGames(config, save);
+        syncDiscordGameMessage(g.type, g);
+      }
+      return send(res, 200, buildActivityResponse(g.type, g));
+    }
+
+    if (sub === 'action') {
+      const action = String(body.action || '').trim();
+      if (action === 'react') {
+        const emoji = String(body.emoji || '').trim();
+        if (!ALLOWED_REACTIONS.has(emoji)) return send(res, 400, { error: 'Unsupported reaction emoji.' });
+        gameReactions.set(g.id, { emoji, at: Date.now(), by: user?.name || 'Player' });
+        if (gameReactions.size > 150) gameReactions.delete(gameReactions.keys().next().value);
+        return send(res, 200, buildActivityResponse(found.type, g));
+      }
+      if (found.type === 'chess') {
+        const isChessPvpParticipant = !user || g.aiColor || !g.whiteId || !g.blackId || g.whiteId === 'player' || g.blackId === 'player' || user.id === g.whiteId || user.id === g.blackId;
+        if (action === 'undo') {
+          if (!g.aiColor) return send(res, 400, { error: 'Undo is only available against the Bot AI.' });
+          const humanColor = g.aiColor === 'w' ? 'b' : 'w';
+          g.undo(g.turn === humanColor ? 2 : 1);
+        } else if (action === 'draw') {
+          if (!isChessPvpParticipant) return send(res, 403, { error: 'Only players in this match can offer or accept draws.' });
+          if (g.status !== 'active') return send(res, 400, { error: 'Game is already over.' });
+          const myColor = user?.id === g.blackId ? 'b' : (user?.id === g.whiteId ? 'w' : g.turn);
+          if (g.drawOfferBy && g.drawOfferBy !== myColor) {
+            g.status = 'draw';
+            g.winner = 'draw';
+            g.resultText = 'Draw by mutual agreement.';
+            g.commentary = 'Both players shook hands on a draw.';
+          } else {
+            g.drawOfferBy = myColor;
+            g.commentary = `${myColor === 'w' ? g.whiteName : g.blackName} offered a draw.`;
+          }
+        } else if (action === 'resign') {
+          if (!isChessPvpParticipant) return send(res, 403, { error: 'Only players in this match can resign.' });
+          if (g.status === 'active') {
+            const resignColor = g.aiColor
+              ? (g.aiColor === 'w' ? 'b' : 'w')
+              : (user?.id === g.blackId ? 'b' : (user?.id === g.whiteId ? 'w' : g.turn));
+            g.status = 'resigned';
+            g.winner = resignColor === 'w' ? 'b' : 'w';
+            g.resultText = `${g.winner === 'w' ? g.whiteName : g.blackName} wins — ${resignColor === 'w' ? g.whiteName : g.blackName} resigned.`;
+            g.commentary = 'King tipped. Good game!';
+          }
+        } else if (action === 'rematch') {
+          if (!isChessPvpParticipant) return send(res, 403, { error: 'Only players in this match can start a rematch.' });
+          const oldW = g.whiteId, oldWN = g.whiteName, oldB = g.blackId, oldBN = g.blackName;
+          g.reset(g.mode);
+          g.whiteId = oldB; g.whiteName = oldBN;
+          g.blackId = oldW; g.blackName = oldWN;
+          if (g.aiColor) {
+            g.aiColor = g.whiteId === 'ai' ? 'w' : 'b';
+            g.aiTrace = [];
+            g.aiRecorded = false;
+            g.aiWarning = aiMemory.getWarningLine(config, 'chess', g.aiLevel);
+            g.evolutionNotice = '';
+            if (g.aiColor === 'w') {
+              const aiMove = chess.pickAiMove(g, g.aiLevel, config);
+              if (aiMove) g.move(aiMove);
+            }
+          }
+          g.flip = g.aiColor === 'w';
+        } else {
+          return send(res, 400, { error: 'Unknown action.' });
+        }
+        if (found.isDiscord) {
+          chess.saveGames(config, save);
+          syncDiscordGameMessage('chess', g);
+        }
+        return send(res, 200, buildActivityResponse('chess', g));
+      }
+
+      const isBgPvpParticipant = !user || g.aiSide || !g.p1Id || !g.p2Id || g.p1Id === 'player' || g.p1Id === 'p1' || g.p2Id === 'p2' || user.id === g.p1Id || user.id === g.p2Id;
+      if (action === 'undo') {
+        if (!isBgPvpParticipant) return send(res, 403, { error: 'Only players in this match can undo moves.' });
+        boardgames.undoGame(g, g.aiSide ? 2 : 1);
+      } else if (action === 'resign') {
+        if (!isBgPvpParticipant) return send(res, 403, { error: 'Only players in this match can resign.' });
+        if (g.status === 'active') {
+          const loser = g.aiSide ? (g.aiSide === 1 ? 2 : 1) : (user?.id === g.p2Id ? 2 : (user?.id === g.p1Id ? 1 : g.turn));
+          g.status = 'resigned';
+          g.winner = loser === 1 ? 2 : 1;
+          g.resultText = `${g.winner === 1 ? g.p1Name : g.p2Name} wins — ${loser === 1 ? g.p1Name : g.p2Name} resigned.`;
+          g.commentary = 'Good game!';
+        }
+      } else if (action === 'rematch') {
+        if (!isBgPvpParticipant) return send(res, 403, { error: 'Only players in this match can start a rematch.' });
+        const next = boardgames.createGame(g.type, {
+          p1Id: g.p2Id === 'ai' ? g.p1Id : g.p2Id,
+          p1Name: g.p2Id === 'ai' ? g.p1Name : g.p2Name,
+          p2Id: g.p2Id === 'ai' ? 'ai' : g.p1Id,
+          p2Name: g.p2Id === 'ai' ? g.p2Name : g.p1Name,
+          aiLevel: g.aiLevel,
+          guildId: g.guildId,
+          channelId: g.channelId,
+        });
+        next.id = g.id;
+        next.messageId = g.messageId || null;
+        if (next.aiSide) {
+          next.aiTrace = [];
+          next.aiRecorded = false;
+          next.aiWarning = aiMemory.getWarningLine(config, next.type, next.aiLevel);
+          next.evolutionNotice = '';
+        }
+        if (found.isDiscord) {
+          boardgames.activeBoardGames.set(g.id, next);
+          boardgames.saveGames(config, save);
+          syncDiscordGameMessage(next.type, next);
+        } else {
+          webBoardGames.set(g.id, next);
+        }
+        return send(res, 200, buildActivityResponse(next.type, next));
+      } else {
+        return send(res, 400, { error: 'Unknown action.' });
+      }
+      if (found.isDiscord) {
+        boardgames.saveGames(config, save);
+        syncDiscordGameMessage(g.type, g);
+      }
+      return send(res, 200, buildActivityResponse(g.type, g));
+    }
+
+    return send(res, 404, { error: 'Unknown activity route.' });
   }
 
   const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',').pop().trim();
@@ -1789,6 +2413,79 @@ async function handle(req, res) {
       });
     } catch (err) {
       return send(res, 400, { error: `Discord refused sticker upload: ${err.message}` });
+    }
+  }
+
+  if (p === '/api/music/play') {
+    const guild = client.guilds.cache.get(body.guildId);
+    if (!guild) return send(res, 400, { error: 'Connect the bot to a server first.' });
+    const vc = guild.channels.cache.get(body.channelId) || (settings(guild.id).channel ? guild.channels.cache.get(settings(guild.id).channel) : null);
+    if (!vc || vc.type !== ChannelType.GuildVoice) return send(res, 400, { error: 'Pick a voice channel first.' });
+    const query = String(body.query || '').trim().slice(0, 300);
+    if (!query) return send(res, 400, { error: 'Enter a song name or audio/YouTube URL.' });
+    try {
+      const tracks = await music.resolveTracks(query, body.actor || 'Dashboard', 1);
+      if (!tracks.length) return send(res, 400, { error: 'No playable track found. Try a radio station or direct audio URL.' });
+      const resPlay = await music.enqueueAndPlay({ guild, voiceChannel: vc, track: tracks[0], logFn: log, onFinishCallback: restoreAfkAfterMusic });
+      return send(res, 200, { ...status(), queued: resPlay.queued, track: tracks[0].title });
+    } catch (err) {
+      return send(res, 400, { error: err.message || 'Could not play track.' });
+    }
+  }
+
+  if (p === '/api/music/radio') {
+    const guild = client.guilds.cache.get(body.guildId);
+    if (!guild) return send(res, 400, { error: 'Connect the bot to a server first.' });
+    const vc = guild.channels.cache.get(body.channelId) || (settings(guild.id).channel ? guild.channels.cache.get(settings(guild.id).channel) : null);
+    if (!vc || vc.type !== ChannelType.GuildVoice) return send(res, 400, { error: 'Pick a voice channel first.' });
+    const station = music.RADIO_STATIONS.find(r => r.key === body.station) || music.RADIO_STATIONS[0];
+    try {
+      const track = { title: station.name, artist: station.artist, url: station.url, source: 'direct', durationSec: 0, live: true, thumbnail: null, requestedBy: 'Dashboard' };
+      const resPlay = await music.enqueueAndPlay({ guild, voiceChannel: vc, track, logFn: log, onFinishCallback: restoreAfkAfterMusic });
+      return send(res, 200, { ...status(), queued: resPlay.queued, track: track.title });
+    } catch (err) {
+      return send(res, 400, { error: err.message || 'Could not start radio.' });
+    }
+  }
+
+  if (p === '/api/music/control') {
+    const guild = client.guilds.cache.get(body.guildId);
+    if (!guild) return send(res, 400, { error: 'Connect the bot to a server first.' });
+    const st = music.getState(guild.id);
+    st.logFn = log;
+    st.onFinishCallback = restoreAfkAfterMusic;
+    const msg = music.applyControl(st, String(body.action || ''), body.value);
+    return send(res, 200, { ...status(), message: msg.replace(/\*\*/g, '') });
+  }
+
+  if (p === '/api/activity') {
+    const guild = client.guilds.cache.get(body.guildId);
+    if (!guild) return send(res, 400, { error: 'Connect the bot to a server first.' });
+    const vc = guild.channels.cache.get(body.channelId) || (settings(guild.id).channel ? guild.channels.cache.get(settings(guild.id).channel) : null);
+    if (!vc || vc.type !== ChannelType.GuildVoice) return send(res, 400, { error: 'Pick a voice channel first.' });
+    const act = DISCORD_ACTIVITIES.find(a => a.key === body.game) || DISCORD_ACTIVITIES[0];
+    try {
+      const invite = await vc.createInvite({
+        targetType: InviteTargetType.EmbeddedApplication,
+        targetApplication: act.appId,
+        maxAge: 3600,
+        maxUses: 0,
+        reason: `Launched ${act.name} from dashboard`,
+      });
+      if (body.postChannelId) {
+        const tc = guild.channels.cache.get(body.postChannelId);
+        if (canSend(guild, tc)) {
+          const emb = new EmbedBuilder().setColor(0x5865f2).setTitle(`🎮 ${act.name}`).setDescription(`${act.desc}\n\nClick below to join inside <#${vc.id}>!`);
+          const row = new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setLabel(`Launch ${act.name}`).setStyle(ButtonStyle.Link).setURL(invite.url).setEmoji('🎮')
+          );
+          await post(guild, tc.id, { embeds: [emb], components: [row], allowedMentions: { parse: [] } });
+        }
+      }
+      log(`Created ${act.name} activity link for #${vc.name} in ${guild.name}`, 'info');
+      return send(res, 200, { ok: true, name: act.name, url: invite.url, channelName: vc.name });
+    } catch (err) {
+      return send(res, 400, { error: `Could not create activity link (needs Create Invite permission): ${err.message}` });
     }
   }
 

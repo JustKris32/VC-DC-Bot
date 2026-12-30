@@ -1125,6 +1125,7 @@ function buildDiscordPayload(g) {
       ));
       components.push(new ActionRowBuilder().addComponents(
         ...[4, 5, 6].map(c => new ButtonBuilder().setCustomId(`bg:c4:${g.id}:${c}`).setLabel(String(c + 1)).setStyle(ButtonStyle.Primary).setDisabled(!open.has(c))),
+        new ButtonBuilder().setCustomId(`bg:launch:${g.id}`).setLabel('Play on board').setEmoji('🎮').setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId(`bg:resign:${g.id}`).setLabel('Resign').setStyle(ButtonStyle.Danger),
       ));
     } else if (g.type === 'tictactoe') {
@@ -1142,6 +1143,7 @@ function buildDiscordPayload(g) {
         ));
       }
       components.push(new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`bg:launch:${g.id}`).setLabel('Play on board').setEmoji('🎮').setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId(`bg:resign:${g.id}`).setLabel('Resign').setStyle(ButtonStyle.Danger),
       ));
     } else if (g.type === 'checkers') {
@@ -1172,6 +1174,7 @@ function buildDiscordPayload(g) {
         ));
       }
       components.push(new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`bg:launch:${g.id}`).setLabel('Play on board').setEmoji('🎮').setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId(`bg:resign:${g.id}`).setLabel('Resign').setStyle(ButtonStyle.Danger),
       ));
     } else if (g.type === 'othello') {
@@ -1184,6 +1187,7 @@ function buildDiscordPayload(g) {
         ));
       }
       components.push(new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`bg:launch:${g.id}`).setLabel('Play on board').setEmoji('🎮').setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId(`bg:resign:${g.id}`).setLabel('Resign').setStyle(ButtonStyle.Danger),
       ));
     }
@@ -1205,6 +1209,7 @@ function buildDiscordPayload(g) {
       }
     }
     components.push(new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`bg:launch:${g.id}`).setLabel('Play on board').setEmoji('🎮').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId(`bg:rematch:${g.id}`).setLabel('Rematch').setStyle(ButtonStyle.Primary),
     ));
   }
@@ -1249,7 +1254,12 @@ async function handleSlash(i, { config, save, trackCommand }) {
   activeBoardGames.set(g.id, g);
   if (activeBoardGames.size > 40) activeBoardGames.delete(activeBoardGames.keys().next().value);
   saveGames(config, save);
-  return i.editReply(buildDiscordPayload(g));
+  const msg = await i.editReply(buildDiscordPayload(g));
+  if (msg?.id) {
+    g.messageId = msg.id;
+    saveGames(config, save);
+  }
+  return msg;
 }
 
 async function handleComponent(i, { config, save }) {

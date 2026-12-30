@@ -1623,8 +1623,15 @@ function buildDiscordPayload(game, options = {}) {
       new ButtonBuilder().setCustomId(`chess:pgn:${game.id}`).setLabel('PGN').setStyle(ButtonStyle.Secondary),
     ));
 
-    // Action row 2: Undo (AI only), Draw, Resign
+    // Action row 2: Play on board, Undo (AI only), Draw, Resign
     const row2 = new ActionRowBuilder();
+    row2.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`chess:launch:${game.id}`)
+        .setLabel('Play on board')
+        .setEmoji('♟️')
+        .setStyle(ButtonStyle.Success),
+    );
     if (game.aiColor && game.history.length >= 2) {
       row2.addComponents(new ButtonBuilder().setCustomId(`chess:undo:${game.id}`).setLabel('Undo').setStyle(ButtonStyle.Secondary));
     }
@@ -1639,6 +1646,7 @@ function buildDiscordPayload(game, options = {}) {
     components.push(row2);
   } else {
     components.push(new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`chess:launch:${game.id}`).setLabel('Play on board').setEmoji('♟️').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId(`chess:rematch:${game.id}`).setLabel('Rematch (Swap Colors)').setStyle(ButtonStyle.Primary),
       new ButtonBuilder().setCustomId(`chess:flip:${game.id}`).setLabel('Flip').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`chess:theme:${game.id}`).setLabel('Theme').setStyle(ButtonStyle.Secondary),

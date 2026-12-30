@@ -1740,6 +1740,72 @@
         </div>
       </section>
 
+      <!-- MUSIC & VC ACTIVITIES -->
+      <section data-page="music" hidden>
+        <div class="page-head">
+          <div>
+            <h1>Music &amp; VC Activities</h1>
+            <p>Play songs, queue tracks, tune into 24/7 radio stations, control playback live, and launch official Discord games directly inside a voice channel.</p>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="row-2" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); align-items: end;">
+            <label class="field" style="margin-top:0;">Server
+              <select id="musicGuild"></select>
+            </label>
+            <label class="field" style="margin-top:0;">Voice channel
+              <select id="musicVoice"></select>
+            </label>
+            <label class="field" style="margin-top:0;">Post activity invite to (optional)
+              <select id="activityTextChannel"><option value="">Dashboard link only</option></select>
+            </label>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Now Playing</h2>
+          <p class="sub" id="musicSub">Nothing is playing right now. Use the controls below or run <code>/music play</code> in Discord.</p>
+          <div id="musicNowBox" style="margin-top:12px;"></div>
+          <div class="btn-row" style="margin-top:12px;flex-wrap:wrap;">
+            <button type="button" class="btn secondary sm" id="musicPauseBtn">Pause / Resume</button>
+            <button type="button" class="btn sm" id="musicSkipBtn">Skip</button>
+            <button type="button" class="btn secondary sm" id="musicShuffleBtn">Shuffle</button>
+            <button type="button" class="btn secondary sm" id="musicLoopBtn">Loop: Off</button>
+            <button type="button" class="btn danger sm" id="musicStopBtn">Stop &amp; Clear</button>
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin-left:auto;">
+              Volume <input type="range" id="musicVolume" min="0" max="150" value="80" style="width:110px;">
+              <span id="musicVolLabel" style="font-family:var(--font-mono);min-width:36px;">80%</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Add Song or Stream</h2>
+          <p class="sub">Enter a song name (YouTube with automatic SoundCloud fallback), link, or direct audio stream URL.</p>
+          <div class="row-2" style="grid-template-columns: minmax(0,1fr) auto; align-items: end; margin-top:12px;">
+            <label class="field" style="margin-top:0;">Song title or URL
+              <input type="text" id="musicQuery" maxlength="300" placeholder="e.g. lofi hip hop beats or https://...">
+            </label>
+            <button type="button" class="btn" id="musicPlayBtn">Play / Queue</button>
+          </div>
+          <p class="sub" style="margin-top:14px;">24/7 Live Radio Presets (works reliably even on cloud hosts):</p>
+          <div class="btn-row" id="musicRadioGrid" style="margin-top:8px;flex-wrap:wrap;"></div>
+        </div>
+
+        <div class="panel">
+          <h2>Up Next Queue</h2>
+          <div id="musicQueueList"><p class="empty">Queue is empty.</p></div>
+        </div>
+
+        <div class="panel">
+          <h2>Launch Discord VC Activity</h2>
+          <p class="sub">Creates a one-click invite that opens Discord's built-in interactive games right inside your voice channel (requires <strong>Create Invite</strong> permission).</p>
+          <div id="activityGrid" class="btn-row" style="margin-top:12px;flex-wrap:wrap;"></div>
+          <div id="activityResult" class="result-box" hidden style="margin-top:12px;"></div>
+        </div>
+      </section>
+
       <!-- BOARD GAMES ARCADE -->
       <section data-page="games" hidden>
         <div class="page-head">
@@ -1956,6 +2022,7 @@ const $ = id => document.getElementById(id);
 const NAV_ITEMS = [
   ['home', 'Overview'],
   ['cmd', 'Commands'],
+  ['music', 'Music'],
   ['chess', 'Chess'],
   ['games', 'Games'],
   ['stickers', 'Stickers'],
@@ -3199,6 +3266,7 @@ function render(d) {
   renderCmdTargets();
   renderCmdGrid();
   renderStickersPage(d);
+  if (typeof renderMusicPage === 'function') renderMusicPage(d);
   const pinnedNow = (d.favorites || []).includes(selectedCmd);
   $('runnerPin').textContent = pinnedNow ? 'Unpin' : 'Pin';
   $('runnerSend').disabled = !d.online || !$('cmdChannel').value;
@@ -3954,6 +4022,221 @@ $('stickerChannel').onchange = () => {
   renderStickersPage(state);
   if (lastLookedUpSticker) renderStickerLookupResult({ sticker: lastLookedUpSticker });
 };
+
+// Music & Discord VC Activities
+function fmtTimeSec(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}` : `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+function renderMusicTargets(d) {
+  const gs = d.guilds || [];
+  const gSel = $('musicGuild');
+  const vSel = $('musicVoice');
+  const tSel = $('activityTextChannel');
+  const prevG = gSel.value;
+  const gKey = gs.map(g => g.id + ':' + g.name).join('|');
+  if (gSel.dataset.key !== gKey) {
+    gSel.dataset.key = gKey;
+    gSel.replaceChildren(...(gs.length ? gs.map(g => new Option(g.name, g.id)) : [new Option('No server connected', '')]));
+    if (gs.some(g => g.id === prevG)) gSel.value = prevG;
+  }
+  const guild = gs.find(g => g.id === gSel.value) || gs[0];
+  const prevV = vSel.value;
+  const vKey = (guild?.voice || []).map(c => c.id + ':' + c.name).join('|');
+  if (vSel.dataset.key !== vKey) {
+    vSel.dataset.key = vKey;
+    vSel.replaceChildren(...(guild?.voice?.length ? guild.voice.map(c => new Option('🔊 ' + c.name, c.id)) : [new Option('No voice channel', '')]));
+    if (guild?.voice?.some(c => c.id === prevV)) vSel.value = prevV;
+    else if (guild?.saved) vSel.value = guild.saved;
+  }
+  const prevT = tSel.value;
+  const tKey = (guild?.text || []).map(c => c.id + ':' + c.name).join('|');
+  if (tSel.dataset.key !== tKey) {
+    tSel.dataset.key = tKey;
+    tSel.replaceChildren(
+      new Option('Dashboard link only', ''),
+      ...((guild?.text || []).map(c => new Option('#' + c.name, c.id)))
+    );
+    if (guild?.text?.some(c => c.id === prevT)) tSel.value = prevT;
+  }
+}
+
+function renderMusicPage(d) {
+  renderMusicTargets(d);
+  const guild = (d.guilds || []).find(g => g.id === $('musicGuild').value) || (d.guilds || [])[0];
+  const m = guild?.music || { active: false, paused: false, volume: 80, loop: 'off', queue: [], current: null };
+  const online = Boolean(d.online && guild);
+
+  $('musicPlayBtn').disabled = !online;
+  $('musicPauseBtn').disabled = !online || !m.current;
+  $('musicSkipBtn').disabled = !online || !m.current;
+  $('musicStopBtn').disabled = !online || (!m.current && !(m.queue || []).length);
+  $('musicShuffleBtn').disabled = !online || (m.queue || []).length < 2;
+  $('musicLoopBtn').disabled = !online;
+  $('musicLoopBtn').textContent = `Loop: ${m.loop === 'track' ? 'Track' : m.loop === 'queue' ? 'Queue' : 'Off'}`;
+  $('musicPauseBtn').textContent = m.paused ? 'Resume' : 'Pause';
+  if (document.activeElement !== $('musicVolume')) {
+    $('musicVolume').value = String(m.volume ?? 80);
+    $('musicVolLabel').textContent = `${m.volume ?? 80}%`;
+  }
+
+  if (m.current) {
+    $('musicSub').textContent = `${m.paused ? 'Paused' : 'Playing'} · ${m.current.source.toUpperCase()} · Requested by ${m.current.requestedBy}`;
+    const info = el('div', { style: 'display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--input);' });
+    if (safeUrl(m.current.thumbnail)) {
+      info.append(el('img', { src: safeUrl(m.current.thumbnail), alt: m.current.title, style: 'width:64px;height:64px;border-radius:8px;object-fit:cover;', referrerPolicy: 'no-referrer' }));
+    }
+    info.append(el('div', { style: 'min-width:0;flex:1;' },
+      el('div', { style: 'font-weight:600;font-size:14px;', textContent: m.current.title }),
+      el('div', { className: 'cmd-meta', textContent: `${m.current.artist || m.current.source} · ${m.current.live ? 'LIVE STREAM' : `${fmtTimeSec(m.positionSec)} / ${fmtTimeSec(m.current.durationSec)}`}` })
+    ));
+    $('musicNowBox').replaceChildren(info);
+  } else {
+    $('musicSub').textContent = m.lastError
+      ? `Last error: ${m.lastError}`
+      : (online ? 'Nothing is playing right now. Queue a song or start a live radio station below.' : 'Connect the bot with DISCORD_TOKEN to play audio in Discord voice channels.');
+    $('musicNowBox').replaceChildren();
+  }
+
+  const qList = m.queue || [];
+  if (!qList.length) {
+    $('musicQueueList').replaceChildren(el('p', { className: 'empty', textContent: 'Queue is empty.' }));
+  } else {
+    $('musicQueueList').replaceChildren(...qList.map(t =>
+      el('div', { className: 'list-row' },
+        el('div', { className: 'list-main' },
+          el('p', { className: 'list-title', textContent: `${t.index}. ${t.title}` }),
+          el('div', { className: 'list-meta', textContent: `${t.artist || t.source} · ${t.live ? 'LIVE' : fmtTimeSec(t.durationSec)} · by ${t.requestedBy}` })
+        ),
+        el('button', {
+          type: 'button',
+          className: 'btn danger sm',
+          textContent: 'Remove',
+          onclick: () => musicControl('remove', t.index),
+        })
+      )
+    ));
+  }
+
+  const radioWrap = $('musicRadioGrid');
+  const stations = d.radioStations || [];
+  const rKey = stations.map(s => s.key).join('|') + ':' + online;
+  if (radioWrap.dataset.key !== rKey) {
+    radioWrap.dataset.key = rKey;
+    radioWrap.replaceChildren(...stations.map(s =>
+      el('button', {
+        type: 'button',
+        className: 'btn secondary sm',
+        disabled: !online,
+        textContent: s.name.split(' (')[0],
+        title: `${s.name} — ${s.artist}`,
+        onclick: () => startRadio(s.key),
+      })
+    ));
+  }
+
+  const actWrap = $('activityGrid');
+  const acts = d.activities || [];
+  const aKey = acts.map(a => a.key).join('|') + ':' + online;
+  if (actWrap.dataset.key !== aKey) {
+    actWrap.dataset.key = aKey;
+    actWrap.replaceChildren(...acts.map(a =>
+      el('button', {
+        type: 'button',
+        className: 'btn secondary sm',
+        disabled: !online,
+        textContent: `Launch ${a.name}`,
+        title: a.desc,
+        onclick: () => launchActivity(a.key),
+      })
+    ));
+  }
+}
+
+async function musicControl(action, value) {
+  const guildId = $('musicGuild').value;
+  if (!guildId) return toast('Connect the bot and pick a server first.', true);
+  try {
+    const r = await fetch('/api/music/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ guildId, action, value }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return toast(d.error || 'Action failed.', true);
+    render(d);
+    if (d.message) toast(d.message);
+  } catch { toast('Network error.', true); }
+}
+
+async function startRadio(station) {
+  const guildId = $('musicGuild').value;
+  const channelId = $('musicVoice').value;
+  if (!guildId || !channelId) return toast('Pick a server and voice channel first.', true);
+  toast('Starting live radio…');
+  try {
+    const r = await fetch('/api/music/radio', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ guildId, channelId, station }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return toast(d.error || 'Could not start radio.', true);
+    render(d);
+    toast(d.queued ? `Queued ${d.track}` : `Now playing ${d.track}`);
+  } catch { toast('Network error.', true); }
+}
+
+async function launchActivity(game) {
+  const guildId = $('musicGuild').value;
+  const channelId = $('musicVoice').value;
+  const postChannelId = $('activityTextChannel').value;
+  if (!guildId || !channelId) return toast('Pick a server and voice channel first.', true);
+  try {
+    const r = await fetch('/api/activity', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ guildId, channelId, game, postChannelId }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return toast(d.error || 'Could not create activity invite.', true);
+    const box = $('activityResult');
+    box.hidden = false;
+    const link = safeUrl(d.url);
+    box.replaceChildren(
+      el('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;' },
+        el('span', { textContent: `${d.name} invite ready for #${d.channelName}${postChannelId ? ' (also posted to Discord)' : ''}` }),
+        link ? el('a', { className: 'btn sm', href: link, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open in Discord' }) : null
+      )
+    );
+    toast(`${d.name} invite created!`);
+  } catch { toast('Network error.', true); }
+}
+
+$('musicGuild').onchange = () => renderMusicPage(state);
+$('musicPlayBtn').onclick = async () => {
+  const guildId = $('musicGuild').value;
+  const channelId = $('musicVoice').value;
+  const query = $('musicQuery').value.trim();
+  if (!guildId || !channelId) return toast('Pick a server and voice channel first.', true);
+  if (!query) return toast('Enter a song title or audio URL.', true);
+  $('musicPlayBtn').disabled = true;
+  $('musicPlayBtn').textContent = 'Loading…';
+  try {
+    const r = await fetch('/api/music/play', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ guildId, channelId, query }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) toast(d.error || 'Could not play track.', true);
+    else {
+      render(d);
+      $('musicQuery').value = '';
+      toast(d.queued ? `Queued "${d.track}"` : `Now playing "${d.track}"`);
+    }
+  } catch { toast('Network error.', true); }
+  finally {
+    $('musicPlayBtn').disabled = !state.online || !guildId;
+    $('musicPlayBtn').textContent = 'Play / Queue';
+  }
+};
+$('musicQuery').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('musicPlayBtn').click(); } };
+$('musicPauseBtn').onclick = () => musicControl('toggle');
+$('musicSkipBtn').onclick = () => musicControl('skip');
+$('musicShuffleBtn').onclick = () => musicControl('shuffle');
+$('musicLoopBtn').onclick = () => musicControl('loop');
+$('musicStopBtn').onclick = () => musicControl('stop');
+$('musicVolume').oninput = () => { $('musicVolLabel').textContent = $('musicVolume').value + '%'; };
+$('musicVolume').onchange = () => musicControl('volume', Number($('musicVolume').value));
 
 edited($('statusText'));
 edited($('presence'));
