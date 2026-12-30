@@ -9,14 +9,18 @@ const {
 } = require('@discordjs/voice');
 const play = require('play-dl');
 
+const fs = require('fs');
 let ffmpegPath = 'ffmpeg';
 try {
   const staticPath = require('ffmpeg-static');
   if (staticPath) {
+    fs.accessSync(staticPath, fs.constants.X_OK);
     ffmpegPath = staticPath;
     process.env.FFMPEG_PATH ||= staticPath;
   }
-} catch {}
+} catch {
+  ffmpegPath = 'ffmpeg';
+}
 
 // Optional YouTube cookie for cloud hosts (e.g., Railway) where datacenter IPs are challenged
 if (process.env.YOUTUBE_COOKIE) {
@@ -54,10 +58,94 @@ async function getSoundCloudClientId() {
   return null;
 }
 
-async function resolveSoundCloudV2Track(queryOrUrl, requestedBy = 'User', limit = 1) {
+const UNWANTED_VARIANT_RE = /\b(nightcore|slowed|reverb|sped\s*up|speed\s*up|bass\s*boost(?:ed)?|8d|karaoke|instrumental|cover|remix|bootleg|flip|mashup|edit|live|acoustic|parody|tribute|piano\s*version|guitar\s*version|chipmunk|earrape|loop|1\s*hour|10\s*hour)\b/i;
+
+function normTokens(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(w => w.length >= 2);
+}
+
+function scoreTrackCandidate(cand, wantedTitle, wantedArtist = '', wantedDurSec = 0) {
+  let score = 0;
+  const candTitle = String(cand.title || '').toLowerCase();
+  const candArtist = String(cand.artist || '').toLowerCase();
+  const candAll = `${candTitle} ${candArtist}`;
+  const queryText = `${wantedTitle || ''} ${wantedArtist || ''}`.toLowerCase();
+
+  if (!cand.snipped) score += 100;
+  else score -= 80;
+
+  // Penalize variants unless the user explicitly asked for that variant
+  const wantedVariants = new Set(queryText.match(new RegExp(UNWANTED_VARIANT_RE.source, 'gi'))?.map(s => s.toLowerCase()) || []);
+  const candVariants = candAll.match(new RegExp(UNWANTED_VARIANT_RE.source, 'gi'))?.map(s => s.toLowerCase()) || [];
+  for (const v of candVariants) {
+    if (!wantedVariants.has(v)) score -= 35;
+  }
+
+  // Token overlap with title & artist
+  const titleTokens = normTokens(wantedTitle);
+  for (const tok of titleTokens) {
+    if (candTitle.includes(tok)) score += 14;
+    else if (candAll.includes(tok)) score += 6;
+  }
+  const artistTokens = normTokens(wantedArtist).filter(t => !['vevo', 'official', 'topic', 'music', 'records', 'youtube', 'spotify', 'deezer', 'apple'].includes(t));
+  for (const tok of artistTokens) {
+    if (candArtist.includes(tok) || candTitle.includes(tok)) score += 16;
+  }
+
+  // Duration proximity bonus
+  if (wantedDurSec > 0 && cand.durationSec > 0) {
+    const diff = Math.abs(cand.durationSec - wantedDurSec);
+    if (diff <= 5) score += 40;
+    else if (diff <= 15) score += 25;
+    else if (diff <= 30) score += 10;
+    else if (diff > 120) score -= 25;
+  }
+
+  // Avoid overly short preview/snippet clips (< 45s) unless wanted track is short
+  if (cand.durationSec > 0 && cand.durationSec < 45 && (!wantedDurSec || wantedDurSec >= 60)) {
+    score -= 60;
+  }
+
+  return score;
+}
+
+function rankCandidates(items, wantedTitle, wantedArtist = '', wantedDurSec = 0) {
+  return [...items]
+    .map(item => ({ item, score: scoreTrackCandidate(item, wantedTitle, wantedArtist, wantedDurSec) }))
+    .sort((a, b) => b.score - a.score)
+    .map(x => x.item);
+}
+
+async function resolveSoundCloudUrl(rawUrl) {
+  // Follow short on.soundcloud.com redirects safely
+  if (/^https?:\/\/on\.soundcloud\.com\//i.test(rawUrl)) {
+    try {
+      const r = await fetch(rawUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(6_000),
+      });
+      const finalUrl = r.url || rawUrl;
+      r.body?.cancel?.().catch(() => {});
+      if (/^https?:\/\/(?:m\.|www\.)?soundcloud\.com\//i.test(finalUrl)) return finalUrl;
+    } catch {}
+  }
+  return rawUrl;
+}
+
+async function resolveSoundCloudV2Track(queryOrUrl, requestedBy = 'User', limit = 1, matchMeta = null) {
   const cid = await getSoundCloudClientId();
   if (!cid) return [];
-  const raw = String(queryOrUrl || '').trim();
+  let raw = String(queryOrUrl || '').trim();
+  if (/^https?:\/\/on\.soundcloud\.com\//i.test(raw)) {
+    raw = await resolveSoundCloudUrl(raw);
+  }
   const isUrl = /^https?:\/\/(?:m\.|www\.)?soundcloud\.com\//i.test(raw);
   try {
     let items = [];
@@ -70,7 +158,7 @@ async function resolveSoundCloudV2Track(queryOrUrl, requestedBy = 'User', limit 
         else if (Array.isArray(d?.tracks)) items = d.tracks.slice(0, 25);
       }
     } else {
-      const u = `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(raw)}&limit=${Math.max(8, limit * 3)}&client_id=${encodeURIComponent(cid)}`;
+      const u = `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(raw)}&limit=${Math.max(12, limit * 4)}&client_id=${encodeURIComponent(cid)}`;
       const r = await fetchAllowlisted(u, ['api-v2.soundcloud.com'], 8_000);
       if (r) {
         const d = await r.json().catch(() => null);
@@ -78,12 +166,7 @@ async function resolveSoundCloudV2Track(queryOrUrl, requestedBy = 'User', limit 
       }
     }
     const usable = items.filter(t => t?.media?.transcodings?.some(tr => tr?.format?.protocol === 'progressive' || tr?.format?.protocol === 'hls'));
-    // Prefer full-length (policy === ALLOW & non-snipped) tracks so music doesn't cut at 30s
-    const sorted = [
-      ...usable.filter(t => t.policy === 'ALLOW' && t.media.transcodings.some(tr => !tr.snipped)),
-      ...usable.filter(t => t.policy !== 'ALLOW' || !t.media.transcodings.some(tr => !tr.snipped)),
-    ];
-    return sorted.slice(0, Math.max(1, limit)).map(t => ({
+    const mapped = usable.map(t => ({
       title: String(t.title || 'SoundCloud Track').slice(0, 140),
       artist: String(t.user?.username || 'SoundCloud').slice(0, 100),
       url: t.permalink_url || raw,
@@ -93,10 +176,14 @@ async function resolveSoundCloudV2Track(queryOrUrl, requestedBy = 'User', limit 
       scAuth: t.track_authorization || '',
       durationSec: Math.floor((Number(t.full_duration || t.duration) || 0) / 1000),
       live: false,
-      snipped: t.policy !== 'ALLOW',
+      snipped: t.policy !== 'ALLOW' || !t.media.transcodings.some(tr => !tr.snipped),
       thumbnail: t.artwork_url ? String(t.artwork_url).replace('-large', '-t300x300') : null,
       requestedBy,
     }));
+    const ranked = isUrl
+      ? mapped
+      : rankCandidates(mapped, matchMeta?.title || raw, matchMeta?.artist || '', matchMeta?.durationSec || 0);
+    return ranked.slice(0, isUrl ? 25 : Math.max(1, limit));
   } catch {
     return [];
   }
@@ -115,26 +202,36 @@ async function getSoundCloudStreamUrl(track) {
     if (!track.durationSec && resolved[0].durationSec) track.durationSec = resolved[0].durationSec;
     if (!track.thumbnail && resolved[0].thumbnail) track.thumbnail = resolved[0].thumbnail;
   }
-  const preferred = transcodings.find(tr => tr.format?.protocol === 'progressive' && !tr.snipped)
-    || transcodings.find(tr => tr.format?.protocol === 'hls' && !tr.snipped)
-    || transcodings.find(tr => tr.format?.protocol === 'progressive')
-    || transcodings[0];
-  if (!preferred?.url) return null;
-  const mediaUrl = `${preferred.url}${preferred.url.includes('?') ? '&' : '?'}client_id=${encodeURIComponent(cid)}${auth ? '&track_authorization=' + encodeURIComponent(auth) : ''}`;
-  const r = await fetchAllowlisted(mediaUrl, ['api-v2.soundcloud.com'], 8_000);
-  if (!r) return null;
-  const d = await r.json().catch(() => null);
-  return d?.url && isSafeDirectAudioUrl(d.url) ? d.url : null;
+  const ordered = [
+    ...transcodings.filter(tr => tr.format?.protocol === 'progressive' && !tr.snipped),
+    ...transcodings.filter(tr => tr.format?.protocol === 'hls' && /mpeg/i.test(tr.format?.mime_type || '') && !tr.snipped),
+    ...transcodings.filter(tr => tr.format?.protocol === 'hls' && !/mpeg/i.test(tr.format?.mime_type || '') && !tr.snipped),
+    ...transcodings.filter(tr => tr.snipped && tr.format?.protocol === 'progressive'),
+    ...transcodings.filter(tr => tr.snipped && tr.format?.protocol === 'hls'),
+  ];
+  const tried = new Set();
+  for (const tr of ordered) {
+    if (!tr?.url || tried.has(tr.url)) continue;
+    tried.add(tr.url);
+    try {
+      const mediaUrl = `${tr.url}${tr.url.includes('?') ? '&' : '?'}client_id=${encodeURIComponent(cid)}${auth ? '&track_authorization=' + encodeURIComponent(auth) : ''}`;
+      const r = await fetchAllowlisted(mediaUrl, ['api-v2.soundcloud.com'], 8_000);
+      if (!r) continue;
+      const d = await r.json().catch(() => null);
+      if (d?.url && isSafeDirectAudioUrl(d.url)) return d.url;
+    } catch {}
+  }
+  return null;
 }
 
 async function resolveAudiusTracks(query, requestedBy = 'User', limit = 1) {
   try {
-    const u = `https://discoveryprovider.audius.co/v1/tracks/search?query=${encodeURIComponent(query)}&limit=${Math.max(3, limit)}`;
+    const u = `https://discoveryprovider.audius.co/v1/tracks/search?query=${encodeURIComponent(query)}&limit=${Math.max(5, limit * 2)}`;
     const r = await fetchAllowlisted(u, ['discoveryprovider.audius.co'], 8_000);
     if (!r) return [];
     const d = await r.json().catch(() => null);
     const items = Array.isArray(d?.data) ? d.data.filter(t => t?.id && t?.is_streamable !== false) : [];
-    return items.slice(0, Math.max(1, limit)).map(t => ({
+    const mapped = items.map(t => ({
       title: String(t.title || 'Audius Track').slice(0, 140),
       artist: String(t.user?.name || 'Audius').slice(0, 100),
       url: t.permalink ? `https://audius.co${t.permalink}` : `https://discoveryprovider.audius.co/v1/tracks/${t.id}/stream`,
@@ -143,6 +240,34 @@ async function resolveAudiusTracks(query, requestedBy = 'User', limit = 1) {
       origin: 'audius',
       durationSec: Number(t.duration) || 0,
       live: false,
+      snipped: false,
+      thumbnail: t.artwork?.['480x480'] || t.artwork?.['150x150'] || null,
+      requestedBy,
+    }));
+    return rankCandidates(mapped, query, '', 0).slice(0, Math.max(1, limit));
+  } catch {
+    return [];
+  }
+}
+
+async function resolveAudiusUrl(rawUrl, requestedBy = 'User') {
+  try {
+    const u = `https://discoveryprovider.audius.co/v1/resolve?url=${encodeURIComponent(rawUrl)}`;
+    const r = await fetchAllowlisted(u, ['discoveryprovider.audius.co'], 8_000);
+    if (!r) return [];
+    const d = await r.json().catch(() => null);
+    const data = d?.data;
+    const items = Array.isArray(data) ? data : (data?.tracks ? data.tracks : (data?.id ? [data] : []));
+    return items.filter(t => t?.id && t?.is_streamable !== false).slice(0, 25).map(t => ({
+      title: String(t.title || 'Audius Track').slice(0, 140),
+      artist: String(t.user?.name || 'Audius').slice(0, 100),
+      url: t.permalink ? `https://audius.co${t.permalink}` : rawUrl,
+      streamUrl: `https://discoveryprovider.audius.co/v1/tracks/${encodeURIComponent(t.id)}/stream`,
+      source: 'audius',
+      origin: 'audius',
+      durationSec: Number(t.duration) || 0,
+      live: false,
+      snipped: false,
       thumbnail: t.artwork?.['480x480'] || t.artwork?.['150x150'] || null,
       requestedBy,
     }));
@@ -151,7 +276,237 @@ async function resolveAudiusTracks(query, requestedBy = 'User', limit = 1) {
   }
 }
 
-function spawnFfmpegPcm(st, inputUrlOrStream, { seekSec = 0, isLive = false } = {}) {
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+}
+
+function extractYouTubeVideoId(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    const h = u.hostname.toLowerCase().replace(/^www\.|^m\./, '');
+    if (h === 'youtu.be') {
+      const id = u.pathname.slice(1).split('/')[0];
+      return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    if (h === 'youtube.com' || h === 'music.youtube.com') {
+      const v = u.searchParams.get('v');
+      if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) return v;
+      const m = u.pathname.match(/^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})(?:\/|$)/);
+      if (m) return m[1];
+    }
+  } catch {}
+  return null;
+}
+
+function extractYouTubePlaylistId(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    const h = u.hostname.toLowerCase().replace(/^www\.|^m\./, '');
+    if (h === 'youtube.com' || h === 'music.youtube.com' || h === 'youtu.be') {
+      const list = u.searchParams.get('list');
+      if (list && /^[A-Za-z0-9_-]{10,64}$/.test(list) && !/^WL$|^LL$/i.test(list)) {
+        return list;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function parseDurationText(txt) {
+  const s = String(txt || '').trim();
+  const parts = s.split(':').map(Number);
+  if (!parts.length || parts.some(n => !Number.isFinite(n))) return 0;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
+
+async function resolveYouTubeVideo(rawUrl, requestedBy = 'User') {
+  const videoId = extractYouTubeVideoId(rawUrl);
+  if (!videoId) return [];
+  const isYtMusic = /music\.youtube\.com/i.test(String(rawUrl || ''));
+  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+
+  // 1. Official YouTube oEmbed (fast, free, works on YouTube & YouTube Music, zero bot blocks!)
+  try {
+    const r = await fetchAllowlisted(
+      `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(canonicalUrl)}`,
+      ['www.youtube.com'],
+      7_000,
+    );
+    if (r) {
+      const d = await r.json().catch(() => null);
+      if (d?.title) {
+        const rawTitle = String(d.title).trim();
+        const author = String(d.author_name || '').replace(/\s*-\s*topic$/i, '').trim();
+        const cleanTitle = cleanTrackTitle(rawTitle);
+        const searchQuery = rawTitle.includes(' - ')
+          ? cleanTitle
+          : `${author} ${cleanTitle}`.trim();
+        const track = {
+          title: rawTitle.slice(0, 140),
+          artist: author || (isYtMusic ? 'YouTube Music' : 'YouTube'),
+          searchQuery: searchQuery || rawTitle,
+          url: canonicalUrl,
+          youtubeUrl: canonicalUrl,
+          source: 'resolve',
+          origin: isYtMusic ? 'youtube-music' : 'youtube',
+          durationSec: 0,
+          live: false,
+          thumbnail: d.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+          requestedBy,
+        };
+        return [track];
+      }
+    }
+  } catch {}
+
+  // 2. Fallback: play-dl basic info (may work on residential IPs or with YOUTUBE_COOKIE)
+  try {
+    const info = await play.video_basic_info(canonicalUrl);
+    const v = info?.video_details;
+    if (v?.title) {
+      return [{
+        title: String(v.title).slice(0, 140),
+        artist: String(v.channel?.name || '').replace(/\s*-\s*topic$/i, '') || (isYtMusic ? 'YouTube Music' : 'YouTube'),
+        searchQuery: cleanTrackTitle(v.title),
+        url: canonicalUrl,
+        youtubeUrl: canonicalUrl,
+        source: 'resolve',
+        origin: isYtMusic ? 'youtube-music' : 'youtube',
+        durationSec: Number(v.durationInSec) || 0,
+        live: Boolean(v.live),
+        thumbnail: v.thumbnails?.[v.thumbnails.length - 1]?.url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        requestedBy,
+      }];
+    }
+  } catch {}
+
+  return [];
+}
+
+async function resolveYouTubePlaylist(rawUrl, requestedBy = 'User') {
+  const listId = extractYouTubePlaylistId(rawUrl);
+  if (!listId) return [];
+  const isYtMusic = /music\.youtube\.com/i.test(String(rawUrl || ''));
+
+  // 1. Official YouTube RSS XML feed (zero bot blocks, works for both YT & YT Music playlists!)
+  try {
+    const r = await fetchAllowlisted(
+      `https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(listId)}`,
+      ['www.youtube.com'],
+      8_000,
+    );
+    if (r) {
+      const xml = await r.text();
+      const entries = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].slice(0, 25);
+      const tracks = entries.map(e => {
+        const vid = (e[1].match(/<yt:videoId>([^<]+)<\/yt:videoId>/) || [])[1];
+        const rawTitle = decodeXmlEntities((e[1].match(/<title>([\s\S]*?)<\/title>/) || [])[1] || '').trim();
+        const author = decodeXmlEntities((e[1].match(/<name>([\s\S]*?)<\/name>/) || [])[1] || '').replace(/\s*-\s*topic$/i, '').trim();
+        if (!vid || !rawTitle) return null;
+        const cleanTitle = cleanTrackTitle(rawTitle);
+        const searchQuery = rawTitle.includes(' - ') ? cleanTitle : `${author} ${cleanTitle}`.trim();
+        return {
+          title: rawTitle.slice(0, 140),
+          artist: author || (isYtMusic ? 'YouTube Music' : 'YouTube'),
+          searchQuery: searchQuery || rawTitle,
+          url: `https://www.youtube.com/watch?v=${vid}`,
+          youtubeUrl: `https://www.youtube.com/watch?v=${vid}`,
+          source: 'resolve',
+          origin: isYtMusic ? 'youtube-music' : 'youtube',
+          durationSec: 0,
+          live: false,
+          thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+          requestedBy,
+        };
+      }).filter(Boolean);
+      if (tracks.length) return tracks;
+    }
+  } catch {}
+
+  // 2. Fallback: play-dl playlist_info
+  try {
+    const pl = await play.playlist_info(`https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}`, { incomplete: true });
+    const vids = (await pl.all_videos()).slice(0, 25);
+    if (vids.length) {
+      return vids.map(v => {
+        const rawTitle = String(v.title || 'YouTube Track').trim();
+        const author = String(v.channel?.name || '').replace(/\s*-\s*topic$/i, '').trim();
+        const cleanTitle = cleanTrackTitle(rawTitle);
+        return {
+          title: rawTitle.slice(0, 140),
+          artist: author || (isYtMusic ? 'YouTube Music' : 'YouTube'),
+          searchQuery: rawTitle.includes(' - ') ? cleanTitle : `${author} ${cleanTitle}`.trim(),
+          url: v.url,
+          youtubeUrl: v.url,
+          source: 'resolve',
+          origin: isYtMusic ? 'youtube-music' : 'youtube',
+          durationSec: Number(v.durationInSec) || 0,
+          live: Boolean(v.live),
+          thumbnail: v.thumbnails?.[v.thumbnails.length - 1]?.url || null,
+          requestedBy,
+        };
+      });
+    }
+  } catch {}
+
+  return [];
+}
+
+async function searchYouTubeMetadata(query, requestedBy = 'User', limit = 5) {
+  try {
+    const r = await fetch(`https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!r.ok) return [];
+    const html = await r.text();
+    const m = html.match(/var ytInitialData = (\{.+?\});<\/script>/s);
+    if (!m) return [];
+    const data = JSON.parse(m[1]);
+    const secs = data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+    const out = [];
+    for (const sec of secs) {
+      for (const it of (sec?.itemSectionRenderer?.contents || [])) {
+        const vr = it?.videoRenderer;
+        if (!vr?.videoId) continue;
+        const rawTitle = vr.title?.runs?.map(x => x.text).join('') || '';
+        if (!rawTitle) continue;
+        const author = (vr.ownerText?.runs?.[0]?.text || '').replace(/\s*-\s*topic$/i, '').trim();
+        const durSec = parseDurationText(vr.lengthText?.simpleText || '');
+        const cleanTitle = cleanTrackTitle(rawTitle);
+        out.push({
+          title: rawTitle.slice(0, 140),
+          artist: author || 'YouTube',
+          searchQuery: rawTitle.includes(' - ') ? cleanTitle : `${author} ${cleanTitle}`.trim(),
+          url: `https://www.youtube.com/watch?v=${vr.videoId}`,
+          youtubeUrl: `https://www.youtube.com/watch?v=${vr.videoId}`,
+          source: 'resolve',
+          origin: 'youtube',
+          durationSec: durSec,
+          live: !vr.lengthText?.simpleText,
+          thumbnail: `https://i.ytimg.com/vi/${vr.videoId}/hqdefault.jpg`,
+          requestedBy,
+        });
+        if (out.length >= Math.max(1, limit)) return out;
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function spawnFfmpegPcm(st, inputUrlOrStream, { seekSec = 0, isLive = false, verifyFirstByte = true } = {}) {
   killFfmpeg(st);
   const args = ['-loglevel', 'warning'];
   if (typeof inputUrlOrStream === 'string') {
@@ -187,6 +542,41 @@ function spawnFfmpegPcm(st, inputUrlOrStream, { seekSec = 0, isLive = false } = 
   } else {
     try { proc.stdin.end(); } catch {}
   }
+
+  // Wait for first real PCM chunk so broken/404 streams trigger automatic fallback instead of silent playback
+  if (verifyFirstByte) {
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        proc.stdout.removeListener('data', onData);
+        proc.removeListener('error', onErr);
+        proc.removeListener('close', onClose);
+        if (err) {
+          try { proc.kill('SIGKILL'); } catch {}
+          if (st.ffmpegProc === proc) st.ffmpegProc = null;
+          reject(err);
+        } else {
+          resolve();
+        }
+      };
+      const onData = chunk => {
+        // Put the first chunk right back so zero audio is lost
+        proc.stdout.pause();
+        proc.stdout.unshift(chunk);
+        done(null);
+      };
+      const onErr = err => done(new Error(`ffmpeg failed to start: ${err.message}`));
+      const onClose = code => done(new Error(lastStderr || `Stream ended before audio started (code ${code}).`));
+      const timer = setTimeout(() => done(new Error('Audio stream timed out before producing sound.')), isLive ? 9_000 : 7_000);
+      proc.stdout.once('data', onData);
+      proc.once('error', onErr);
+      proc.once('close', onClose);
+    });
+  }
+
   return createAudioResource(proc.stdout, {
     inputType: StreamType.Raw,
     inlineVolume: true,
@@ -659,70 +1049,51 @@ async function resolveTracks(query, requestedBy = 'User', limit = 1) {
     if (am.length) return am;
   }
 
-  // 5. YouTube URL or playlist via play-dl
-  const ytType = play.yt_validate(q);
-  if (ytType === 'video') {
-    const info = await play.video_basic_info(q);
-    const v = info.video_details;
-    return [{
-      title: String(v.title || 'YouTube Track').slice(0, 140),
-      artist: v.channel?.name || 'YouTube',
-      url: v.url,
-      source: 'youtube',
-      durationSec: Number(v.durationInSec) || 0,
-      live: Boolean(v.live),
-      thumbnail: v.thumbnails?.[v.thumbnails.length - 1]?.url || null,
-      requestedBy,
-    }];
-  }
-  if (ytType === 'playlist') {
-    try {
-      const pl = await play.playlist_info(q, { incomplete: true });
-      const vids = (await pl.all_videos()).slice(0, 25);
-      if (vids.length) {
-        return vids.map(v => ({
-          title: String(v.title || 'YouTube Track').slice(0, 140),
-          artist: v.channel?.name || 'YouTube',
-          url: v.url,
-          source: 'youtube',
-          durationSec: Number(v.durationInSec) || 0,
-          live: Boolean(v.live),
-          thumbnail: v.thumbnails?.[v.thumbnails.length - 1]?.url || null,
-          requestedBy,
-        }));
-      }
-    } catch {}
+  // 5. Audius URL (direct track/playlist)
+  if (/^https?:\/\/(?:www\.)?audius\.co\//i.test(q)) {
+    const aud = await resolveAudiusUrl(q, requestedBy);
+    if (aud.length) return aud;
   }
 
-  // 6. SoundCloud URL (direct v2 API — avoids play-dl 404)
-  if (/^https?:\/\/(?:m\.|www\.)?soundcloud\.com\//i.test(q)) {
+  // 6. YouTube & YouTube Music playlists (via RSS XML — zero bot blocks!)
+  const ytPlaylistId = extractYouTubePlaylistId(q);
+  const ytVideoId = extractYouTubeVideoId(q);
+  if (ytPlaylistId && (!ytVideoId || /\/playlist\b/i.test(q))) {
+    const plTracks = await resolveYouTubePlaylist(q, requestedBy);
+    if (plTracks.length) return plTracks;
+  }
+
+  // 7. YouTube & YouTube Music video URL (oEmbed — zero bot blocks!)
+  if (ytVideoId) {
+    const ytTrack = await resolveYouTubeVideo(q, requestedBy);
+    if (ytTrack.length) return ytTrack;
+    if (ytPlaylistId) {
+      const plTracks = await resolveYouTubePlaylist(q, requestedBy);
+      if (plTracks.length) return plTracks;
+    }
+  }
+
+  // 8. SoundCloud URL (direct v2 API + on.soundcloud.com short links)
+  if (/^https?:\/\/(?:m\.|www\.|on\.)?soundcloud\.com\//i.test(q)) {
     const sc = await resolveSoundCloudV2Track(q, requestedBy, limit);
     if (sc.length) return sc;
   }
 
-  // 7. Plain text search: try SoundCloud full-length first (reliable on Railway!), then YouTube metadata, then Audius
-  const scSearch = await resolveSoundCloudV2Track(q, requestedBy, limit);
-  if (scSearch.length && scSearch.some(t => !t.snipped)) {
-    return scSearch;
+  // 9. Plain text search: YouTube metadata (accurate song titles) or SoundCloud full-length -> Audius
+  if (limit > 1) {
+    const ytMeta = await searchYouTubeMetadata(q, requestedBy, limit);
+    if (ytMeta.length) return ytMeta;
   }
 
-  try {
-    const ytResults = await play.search(q, { limit: Math.min(5, Math.max(1, limit)), source: { youtube: 'video' } });
-    if (Array.isArray(ytResults) && ytResults.length) {
-      return ytResults.map(v => ({
-        title: String(v.title || 'Untitled').slice(0, 140),
-        artist: v.channel?.name || 'YouTube',
-        url: v.url,
-        source: 'youtube',
-        durationSec: Number(v.durationInSec) || 0,
-        live: Boolean(v.live),
-        thumbnail: v.thumbnails?.[v.thumbnails.length - 1]?.url || null,
-        requestedBy,
-      }));
-    }
-  } catch {}
+  const scSearch = await resolveSoundCloudV2Track(q, requestedBy, Math.max(limit, 3));
+  if (scSearch.length && scSearch.some(t => !t.snipped)) {
+    return scSearch.slice(0, Math.max(1, limit));
+  }
 
-  if (scSearch.length) return scSearch;
+  const ytMeta = await searchYouTubeMetadata(q, requestedBy, limit);
+  if (ytMeta.length) return ytMeta;
+
+  if (scSearch.length) return scSearch.slice(0, Math.max(1, limit));
 
   const audius = await resolveAudiusTracks(q, requestedBy, limit);
   if (audius.length) return audius;
@@ -730,59 +1101,95 @@ async function resolveTracks(query, requestedBy = 'User', limit = 1) {
   return [];
 }
 
+async function tryPlayResolvedCandidates(st, track, seekSec = 0) {
+  const q = track.searchQuery || `${track.artist || ''} ${cleanTrackTitle(track.title)}`.trim();
+  const meta = { title: cleanTrackTitle(track.title), artist: track.artist || '', durationSec: track.durationSec || 0 };
+
+  // If YOUTUBE_COOKIE is configured and we have a YouTube URL, try YouTube directly first
+  if (process.env.YOUTUBE_COOKIE && (track.youtubeUrl || extractYouTubeVideoId(track.url))) {
+    try {
+      const ytUrl = track.youtubeUrl || track.url;
+      const streamInfo = await play.stream(ytUrl, { discordPlayerCompatibility: true });
+      track.resolvedSource = 'youtube';
+      return await spawnFfmpegPcm(st, streamInfo.stream, { seekSec, isLive: Boolean(track.live) });
+    } catch {}
+  }
+
+  // 1. Try top ranked full-length SoundCloud v2 candidates with live first-byte verification
+  const scCandidates = await resolveSoundCloudV2Track(q, track.requestedBy, 4, meta);
+  const fullSc = scCandidates.filter(c => !c.snipped);
+  for (const cand of fullSc) {
+    const streamUrl = await getSoundCloudStreamUrl(cand);
+    if (!streamUrl) continue;
+    try {
+      const res = await spawnFfmpegPcm(st, streamUrl, { seekSec, isLive: false });
+      if (!track.durationSec && cand.durationSec) track.durationSec = cand.durationSec;
+      if (!track.thumbnail && cand.thumbnail) track.thumbnail = cand.thumbnail;
+      track.resolvedSource = 'soundcloud';
+      return res;
+    } catch (err) {
+      st.logFn?.(`SoundCloud candidate failed (${cand.title}): ${err.message}`, 'voice');
+    }
+  }
+
+  // 2. Try Audius full-length streams with live first-byte verification
+  const audCandidates = await resolveAudiusTracks(q, track.requestedBy, 2);
+  for (const cand of audCandidates) {
+    try {
+      const res = await spawnFfmpegPcm(st, cand.streamUrl, { seekSec, isLive: false });
+      if (!track.durationSec && cand.durationSec) track.durationSec = cand.durationSec;
+      if (!track.thumbnail && cand.thumbnail) track.thumbnail = cand.thumbnail;
+      track.resolvedSource = 'audius';
+      return res;
+    } catch (err) {
+      st.logFn?.(`Audius candidate failed (${cand.title}): ${err.message}`, 'voice');
+    }
+  }
+
+  // 3. Last resort: any remaining SoundCloud match (even if flagged snipped)
+  for (const cand of scCandidates.filter(c => c.snipped).slice(0, 2)) {
+    const streamUrl = await getSoundCloudStreamUrl(cand);
+    if (!streamUrl) continue;
+    try {
+      const res = await spawnFfmpegPcm(st, streamUrl, { seekSec, isLive: false });
+      track.resolvedSource = 'soundcloud';
+      return res;
+    } catch {}
+  }
+
+  throw new Error(`Could not find playable audio for "${track.title}".`);
+}
+
 async function createResourceForTrack(st, track, seekSec = 0) {
   killFfmpeg(st);
 
   if (track.source === 'direct') {
     if (!isSafeDirectAudioUrl(track.url)) throw new Error('Blocked unsafe audio URL.');
-    return spawnFfmpegPcm(st, track.url, { seekSec, isLive: Boolean(track.live) });
+    return await spawnFfmpegPcm(st, track.url, { seekSec, isLive: Boolean(track.live) });
   }
 
   if (track.source === 'audius') {
     const streamUrl = track.streamUrl || track.url;
     if (!isSafeDirectAudioUrl(streamUrl)) throw new Error('Invalid Audius stream URL.');
-    return spawnFfmpegPcm(st, streamUrl, { seekSec, isLive: false });
+    return await spawnFfmpegPcm(st, streamUrl, { seekSec, isLive: false });
   }
 
   if (track.source === 'soundcloud_v2' || track.source === 'soundcloud') {
     const streamUrl = await getSoundCloudStreamUrl(track);
     if (!streamUrl) throw new Error('Could not obtain SoundCloud audio stream.');
-    return spawnFfmpegPcm(st, streamUrl, { seekSec, isLive: false });
+    return await spawnFfmpegPcm(st, streamUrl, { seekSec, isLive: false });
   }
 
   if (track.source === 'youtube') {
-    // Try play-dl YouTube stream first (works on residential IPs or with YOUTUBE_COOKIE), always piped through ffmpeg -> Raw PCM
-    const streamInfo = await play.stream(track.url, { discordPlayerCompatibility: true });
-    return spawnFfmpegPcm(st, streamInfo.stream, { seekSec, isLive: Boolean(track.live) });
+    if (process.env.YOUTUBE_COOKIE) {
+      const streamInfo = await play.stream(track.url, { discordPlayerCompatibility: true });
+      return await spawnFfmpegPcm(st, streamInfo.stream, { seekSec, isLive: Boolean(track.live) });
+    }
+    return await tryPlayResolvedCandidates(st, track, seekSec);
   }
 
   if (track.source === 'resolve') {
-    const q = track.searchQuery || `${track.artist || ''} ${track.title}`.trim();
-    const sc = await resolveSoundCloudV2Track(q, track.requestedBy, 1);
-    if (sc.length && !sc[0].snipped) {
-      const streamUrl = await getSoundCloudStreamUrl(sc[0]);
-      if (streamUrl) {
-        if (!track.durationSec && sc[0].durationSec) track.durationSec = sc[0].durationSec;
-        if (!track.thumbnail && sc[0].thumbnail) track.thumbnail = sc[0].thumbnail;
-        track.resolvedSource = 'soundcloud';
-        return spawnFfmpegPcm(st, streamUrl, { seekSec, isLive: false });
-      }
-    }
-    const aud = await resolveAudiusTracks(q, track.requestedBy, 1);
-    if (aud.length) {
-      if (!track.durationSec && aud[0].durationSec) track.durationSec = aud[0].durationSec;
-      if (!track.thumbnail && aud[0].thumbnail) track.thumbnail = aud[0].thumbnail;
-      track.resolvedSource = 'audius';
-      return spawnFfmpegPcm(st, aud[0].streamUrl, { seekSec, isLive: false });
-    }
-    if (sc.length) {
-      const streamUrl = await getSoundCloudStreamUrl(sc[0]);
-      if (streamUrl) {
-        track.resolvedSource = 'soundcloud';
-        return spawnFfmpegPcm(st, streamUrl, { seekSec, isLive: false });
-      }
-    }
-    throw new Error(`Could not find playable audio for "${track.title}".`);
+    return await tryPlayResolvedCandidates(st, track, seekSec);
   }
 
   throw new Error('Unsupported track source.');
@@ -792,27 +1199,11 @@ async function createResourceWithFallback(st, track, seekSec = 0) {
   try {
     return await createResourceForTrack(st, track, seekSec);
   } catch (err) {
-    // If YouTube fails (e.g. bot check on Railway), seamlessly fall back to SoundCloud full-length -> Audius
-    if (track.source === 'youtube' || track.source === 'soundcloud_v2' || track.source === 'soundcloud') {
-      const q = `${track.artist || ''} ${cleanTrackTitle(track.title)}`.trim();
-      st.logFn?.(`Primary stream failed for "${track.title}" (${err.message}); trying fallback…`, 'voice');
-      const sc = await resolveSoundCloudV2Track(q, track.requestedBy, 1);
-      if (sc.length && !sc[0].snipped) {
-        const scUrl = await getSoundCloudStreamUrl(sc[0]);
-        if (scUrl) {
-          track.resolvedSource = 'soundcloud';
-          if (!track.thumbnail && sc[0].thumbnail) track.thumbnail = sc[0].thumbnail;
-          if (!track.durationSec && sc[0].durationSec) track.durationSec = sc[0].durationSec;
-          return spawnFfmpegPcm(st, scUrl, { seekSec, isLive: false });
-        }
-      }
-      const aud = await resolveAudiusTracks(q, track.requestedBy, 1);
-      if (aud.length) {
-        track.resolvedSource = 'audius';
-        if (!track.thumbnail && aud[0].thumbnail) track.thumbnail = aud[0].thumbnail;
-        if (!track.durationSec && aud[0].durationSec) track.durationSec = aud[0].durationSec;
-        return spawnFfmpegPcm(st, aud[0].streamUrl, { seekSec, isLive: false });
-      }
+    if (track.source === 'youtube' || track.source === 'soundcloud_v2' || track.source === 'soundcloud' || track.source === 'audius') {
+      st.logFn?.(`Primary stream failed for "${track.title}" (${err.message}); trying backup sources…`, 'voice');
+      try {
+        return await tryPlayResolvedCandidates(st, track, seekSec);
+      } catch {}
     }
     throw err;
   }
@@ -823,6 +1214,12 @@ async function connectForMusic(guild, voiceChannel, st) {
   if (!perms?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.Speak])) {
     throw new Error(`I need View Channel, Connect, and Speak permissions in #${voiceChannel.name}.`);
   }
+  const attachConnError = c => {
+    if (!c || c.__musicErrAttached) return;
+    c.__musicErrAttached = true;
+    c.on('error', err => st.logFn?.(`Voice connection error in ${guild.name}: ${err.message}`, 'error'));
+  };
+
   let conn = getVoiceConnection(guild.id);
   const sameChannel = conn && guild.members.me?.voice?.channelId === voiceChannel.id;
   if (!sameChannel || !conn || conn.state.status === VoiceConnectionStatus.Destroyed) {
@@ -834,8 +1231,26 @@ async function connectForMusic(guild, voiceChannel, st) {
       selfMute: false,
       selfDeaf: true,
     });
+    attachConnError(conn);
     await entersState(conn, VoiceConnectionStatus.Ready, 15_000);
   } else {
+    attachConnError(conn);
+    if (conn.state.status !== VoiceConnectionStatus.Ready) {
+      try {
+        await entersState(conn, VoiceConnectionStatus.Ready, 10_000);
+      } catch {
+        conn.destroy();
+        conn = joinVoiceChannel({
+          channelId: voiceChannel.id,
+          guildId: guild.id,
+          adapterCreator: guild.voiceAdapterCreator,
+          selfMute: false,
+          selfDeaf: true,
+        });
+        attachConnError(conn);
+        await entersState(conn, VoiceConnectionStatus.Ready, 15_000);
+      }
+    }
     // Switching from muted AFK mode in the same VC: send gateway op4 directly to avoid dropping UDP packets
     const meVoice = guild.members.me?.voice;
     if (meVoice?.selfMute !== false || meVoice?.selfDeaf !== true) {
@@ -852,6 +1267,9 @@ async function connectForMusic(guild, voiceChannel, st) {
   // If placed in a Stage channel, request/unsuppress speaking if allowed
   if (guild.members.me?.voice?.suppress) {
     await guild.members.me.voice.setSuppressed(false).catch(() => {});
+  }
+  if (guild.members.me?.voice?.serverMute) {
+    st.logFn?.(`Warning: bot is server-muted in ${guild.name} — audio won't be heard until unmuted!`, 'error');
   }
   st.channelId = voiceChannel.id;
   conn.subscribe(st.player);
@@ -1461,9 +1879,19 @@ async function handlePrefix(message, cmd, argsText, { log, onFinishCallback, ann
   st.logFn = log;
   st.onFinishCallback = onFinishCallback;
   if (announceFn) st.announceFn = announceFn;
-  const reply = payload => message.reply(typeof payload === 'string'
-    ? { content: payload, allowedMentions: { parse: [], repliedUser: false } }
-    : { allowedMentions: { parse: [], repliedUser: false }, ...payload });
+  const reply = async payload => {
+    const body = typeof payload === 'string'
+      ? { content: payload, allowedMentions: { parse: [], repliedUser: false } }
+      : { allowedMentions: { parse: [], repliedUser: false }, ...payload };
+    try {
+      return await message.reply(body);
+    } catch {
+      return message.channel.send(body).catch(err => {
+        log?.(`Music prefix reply failed: ${err.message}`, 'error');
+        return null;
+      });
+    }
+  };
 
   const c = String(cmd || '').toLowerCase();
   if (c === 'play' || c === 'p') {
@@ -1558,13 +1986,21 @@ module.exports = {
   isMusicActive,
   is247,
   isSafeDirectAudioUrl,
+  extractYouTubeVideoId,
+  extractYouTubePlaylistId,
+  scoreTrackCandidate,
   fetchLyrics,
   buildLyricsEmbed,
   getState,
   summaryForGuild,
   resolveTracks,
+  resolveYouTubeVideo,
+  resolveYouTubePlaylist,
+  searchYouTubeMetadata,
   resolveSoundCloudV2Track,
   resolveAudiusTracks,
+  resolveAudiusUrl,
+  createResourceWithFallback,
   enqueueAndPlay,
   enqueueManyAndPlay,
   applyControl,

@@ -100,7 +100,8 @@ const webBoardGames = new Map(); // id -> board game state (dashboard sandbox)
 
 const normalizeMatchMode = (val, allowed, fallback) => allowed.includes(val) ? val : fallback;
 const settings = id => (config.guilds[id] ||= {});
-const getGuildPrefix = id => (id && settings(id).prefix) ? String(settings(id).prefix) : DEFAULT_PREFIX;
+const getGuildPrefix = id => (id && settings(id).prefix) ? (String(settings(id).prefix).trim() || DEFAULT_PREFIX) : DEFAULT_PREFIX;
+let sawEmptyMessageContent = false;
 for (const g of Object.values(config.guilds)) {
   for (const rule of g.autoreacts || []) {
     rule.id ||= crypto.randomUUID();
@@ -809,12 +810,15 @@ client.on(Events.InteractionCreate, async i => {
   }
   if (name === 'prefix') {
     const raw = i.options.getString('value');
-    if (!raw) return i.editReply(`Current prefix: \`${getGuildPrefix(i.guildId)}\``);
+    const intentTip = sawEmptyMessageContent
+      ? '\n\n⚠️ I received empty message text from Discord — make sure **Message Content Intent** is switched **ON** in the Discord Developer Portal → **Bot** → **Privileged Gateway Intents**, then restart the bot.'
+      : '';
+    if (!raw) return i.editReply(`Current prefix: \`${getGuildPrefix(i.guildId)}\` (you can also mention me like <@${client.user.id}> help)${intentTip}`);
     const next = String(raw).trim().replace(/\s+/g, '').slice(0, 5);
     if (!next) return i.editReply('Prefix cannot be empty or spaces.');
     s.prefix = next;
     save();
-    return i.editReply(`Prefix updated to \`${next}\`! Try \`${next}help\` or \`${next}play <song>\`.`);
+    return i.editReply(`Prefix updated to \`${next}\`! Try \`${next}help\` or \`${next}play <song>\`.${intentTip}`);
   }
   if (name === 'afkmode') {
     const state = i.options.getString('state') || 'status';
@@ -1035,7 +1039,30 @@ function addReact(guildId, emoji, word, channelIdsInput, opts = {}) {
 client.on(Events.MessageCreate, async message => {
   if (message.author.bot) return;
   const { guild, author } = message;
-  const answer = content => message.reply({ content, allowedMentions: { parse: [], repliedUser: false } }).catch(err => log(err.message, 'error'));
+  const safeReply = async payload => {
+    const body = typeof payload === 'string'
+      ? { content: payload, allowedMentions: { parse: [], repliedUser: false } }
+      : { allowedMentions: { parse: [], repliedUser: false }, ...payload };
+    try {
+      return await message.reply(body);
+    } catch {
+      try {
+        return await message.channel.send(body);
+      } catch (err) {
+        log(`Could not reply in #${message.channel?.name || message.channelId}: ${err.message}`, 'error');
+        return null;
+      }
+    }
+  };
+  const answer = content => safeReply(content);
+
+  // Detect disabled Message Content Intent in Discord Developer Portal
+  if (guild && !message.content && !message.attachments?.size && !message.stickers?.size && !message.embeds?.length && !message.poll) {
+    if (!sawEmptyMessageContent) {
+      sawEmptyMessageContent = true;
+      log(`Empty message text in ${guild.name} #${message.channel?.name || message.channelId} — turn ON "Message Content Intent" in Discord Developer Portal -> Bot -> Privileged Gateway Intents (or use @mention / slash commands).`, 'error');
+    }
+  }
 
   // Remember latest sticker sent per channel for /stickerinfo
   if (message.stickers?.size) {
@@ -1097,38 +1124,46 @@ client.on(Events.MessageCreate, async message => {
   }
 
   // Built-in prefix commands (default "!", customizable per server via /prefix or BOT_PREFIX)
+  // Also accepts mentioning the bot (@BotName help) so commands work even before Message Content Intent is toggled on
   const prefix = getGuildPrefix(guild.id);
   const rawTrimmed = message.content.trim();
   const isOwner = author.id === (process.env.OWNER_ID || guild.ownerId);
-  if (!customMatched && prefix && rawTrimmed.startsWith(prefix)) {
-    const rest = rawTrimmed.slice(prefix.length).trim();
-    if (rest) {
-      const spaceIdx = rest.search(/\s/);
-      const cmd = (spaceIdx === -1 ? rest : rest.slice(0, spaceIdx)).toLowerCase();
-      const argsText = spaceIdx === -1 ? '' : rest.slice(spaceIdx + 1).trim();
-      const musicAliases = new Set([
-        'play', 'p', 'radio', 'lyrics', 'ly', 'pause', 'resume', 'unpause', 'skip', 's', 'next',
-        'previous', 'prev', 'back', 'replay', 'restart', 'stop', 'dc', 'disconnect', 'leave',
-        'queue', 'q', 'np', 'nowplaying', 'vol', 'volume', 'loop', 'shuffle', 'clear', 'clearqueue',
-        'remove', 'rm', 'skipto', 'jump', 'move', 'removedupes', 'dedupe', 'seek', 'filter', 'fx',
-        'autoplay', '247', '24/7', 'grab', 'save',
-      ]);
-      if (musicAliases.has(cmd)) {
-        trackCommand(`prefix:${cmd}`);
-        await music.handlePrefix(message, cmd, argsText, { log, onFinishCallback: restoreAfkAfterMusic, announceFn: announceMusic }).catch(err => {
-          log(`Prefix ${prefix}${cmd} failed: ${err.message}`, 'error');
-        });
-      } else if (cmd === 'help' || cmd === 'commands') {
-        const emb = new EmbedBuilder()
-          .setColor(0x5865f2)
-          .setTitle(`Commands · Prefix: ${prefix}`)
-          .setDescription([
-            `**Music** — \`${prefix}play <song/URL>\`, \`${prefix}radio\`, \`${prefix}lyrics [song]\`, \`${prefix}pause\`, \`${prefix}resume\`, \`${prefix}skip\`, \`${prefix}prev\`, \`${prefix}replay\`, \`${prefix}stop\`, \`${prefix}queue\`, \`${prefix}np\`, \`${prefix}vol <0-150>\`, \`${prefix}loop <off|track|queue>\`, \`${prefix}shuffle\``,
-            `**Music Extras** — \`${prefix}seek <mm:ss>\`, \`${prefix}skipto <#>\`, \`${prefix}move <from> <to>\`, \`${prefix}removedupes\`, \`${prefix}filter <off|bassboost|nightcore|vaporwave|8d|karaoke|treble|slowed>\`, \`${prefix}autoplay\`, \`${prefix}247\`, \`${prefix}grab\``,
-            `**Games** — \`/chess\`, \`/connect4\`, \`/checkers\`, \`/othello\`, \`/tictactoe\`, \`/activity\``,
-            `**Utility** — \`${prefix}ping\`, \`${prefix}status\`, \`${prefix}prefix [new]\`, \`${prefix}afkmode [on|off]\``,
-          ].join('\n\n'));
-        await message.reply({ embeds: [emb], allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+  const mentionPrefixMatch = client.user ? rawTrimmed.match(new RegExp(`^<@!?${client.user.id}>\\s*`)) : null;
+  let rest = '';
+  if (!customMatched && prefix && rawTrimmed.toLowerCase().startsWith(prefix.toLowerCase())) {
+    rest = rawTrimmed.slice(prefix.length).trim();
+  } else if (!customMatched && mentionPrefixMatch) {
+    rest = rawTrimmed.slice(mentionPrefixMatch[0].length).trim();
+  }
+  if (rest) {
+    const spaceIdx = rest.search(/\s/);
+    const cmd = (spaceIdx === -1 ? rest : rest.slice(0, spaceIdx)).toLowerCase();
+    const argsText = spaceIdx === -1 ? '' : rest.slice(spaceIdx + 1).trim();
+    const musicAliases = new Set([
+      'play', 'p', 'radio', 'lyrics', 'ly', 'pause', 'resume', 'unpause', 'skip', 's', 'next',
+      'previous', 'prev', 'back', 'replay', 'restart', 'stop', 'dc', 'disconnect', 'leave',
+      'queue', 'q', 'np', 'nowplaying', 'vol', 'volume', 'loop', 'shuffle', 'clear', 'clearqueue',
+      'remove', 'rm', 'skipto', 'jump', 'move', 'removedupes', 'dedupe', 'seek', 'filter', 'fx',
+      'autoplay', '247', '24/7', 'grab', 'save',
+    ]);
+    if (musicAliases.has(cmd)) {
+      trackCommand(`prefix:${cmd}`);
+      await music.handlePrefix(message, cmd, argsText, { log, onFinishCallback: restoreAfkAfterMusic, announceFn: announceMusic }).catch(err => {
+        log(`Prefix ${prefix}${cmd} failed: ${err.message}`, 'error');
+      });
+    } else if (cmd === 'help' || cmd === 'commands') {
+      const lines = [
+        `**Music** — \`${prefix}play <song/URL>\`, \`${prefix}radio\`, \`${prefix}lyrics [song]\`, \`${prefix}pause\`, \`${prefix}resume\`, \`${prefix}skip\`, \`${prefix}prev\`, \`${prefix}replay\`, \`${prefix}stop\`, \`${prefix}queue\`, \`${prefix}np\`, \`${prefix}vol <0-150>\`, \`${prefix}loop <off|track|queue>\`, \`${prefix}shuffle\``,
+        `**Music Extras** — \`${prefix}seek <mm:ss>\`, \`${prefix}skipto <#>\`, \`${prefix}move <from> <to>\`, \`${prefix}removedupes\`, \`${prefix}filter <off|bassboost|nightcore|vaporwave|8d|karaoke|treble|slowed>\`, \`${prefix}autoplay\`, \`${prefix}247\`, \`${prefix}grab\``,
+        `**Games** — \`/chess\`, \`/connect4\`, \`/checkers\`, \`/othello\`, \`/tictactoe\`, \`/activity\``,
+        `**Utility** — \`${prefix}ping\`, \`${prefix}status\`, \`${prefix}prefix [new]\`, \`${prefix}afkmode [on|off]\``,
+      ].join('\n\n');
+      const emb = new EmbedBuilder()
+        .setColor(0x5865f2)
+        .setTitle(`Commands · Prefix: ${prefix}`)
+        .setDescription(lines);
+      const sent = await safeReply({ embeds: [emb] });
+      if (!sent) await safeReply(`**Commands · Prefix: \`${prefix}\`**\n\n${lines}`);
       } else if (cmd === 'afkmode' || cmd === 'vcmode') {
         const arg = argsText.toLowerCase();
         if (!arg || arg === 'status') {
@@ -1171,9 +1206,8 @@ client.on(Events.MessageCreate, async message => {
             await answer(`Prefix updated to \`${next}\`! Try \`${next}help\`.`);
           }
         }
-      } else if (['chess', 'connect4', 'checkers', 'othello', 'tictactoe'].includes(cmd)) {
-        await answer(`Start **${cmd}** with the slash command \`/${cmd}\` to get the interactive board and green **Play on board** button!`);
-      }
+    } else if (['chess', 'connect4', 'checkers', 'othello', 'tictactoe'].includes(cmd)) {
+      await answer(`Start **${cmd}** with the slash command \`/${cmd}\` to get the interactive board and green **Play on board** button!`);
     }
   }
 
