@@ -93,6 +93,246 @@ function isDirectAudioPath(raw) {
   }
 }
 
+async function fetchAllowlisted(rawUrl, allowedHosts, timeoutMs = 8_000) {
+  const u = new URL(String(rawUrl));
+  if (u.protocol !== 'https:' || !allowedHosts.includes(u.hostname.toLowerCase())) {
+    throw new Error('Blocked disallowed external host.');
+  }
+  const r = await fetch(u.toString(), {
+    headers: { 'User-Agent': 'AFKBot/1.0 (+https://discord.com)' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!r.ok) return null;
+  return r;
+}
+
+function cleanTrackTitle(raw) {
+  return String(raw || '')
+    .replace(/\s*[\[(][^\]\)]*(official|music\s*video|audio|lyric|lyrics|mv|hd|4k|visualizer|remaster|live|feat\.?|ft\.?)[^\]\)]*[\])]/gi, '')
+    .replace(/\s*\|\s*.*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripSyncedTimestamps(lrc) {
+  return String(lrc || '')
+    .split(/\r?\n/)
+    .map(line => line.replace(/^\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]\s*/, '').trim())
+    .join('\n')
+    .trim();
+}
+
+async function fetchLyrics(rawQuery, fallbackArtist = '') {
+  let query = cleanTrackTitle(rawQuery);
+  let artist = String(fallbackArtist || '').replace(/^(youtube|soundcloud|spotify|deezer|apple music|somafm.*|unknown)$/i, '').replace(/\s*-\s*topic$/i, '').trim();
+  if (!query) return null;
+
+  // Split "Artist - Title" when caller gave a single string
+  if (!artist && query.includes(' - ')) {
+    const idx = query.indexOf(' - ');
+    artist = query.slice(0, idx).trim();
+    query = query.slice(idx + 3).trim();
+  }
+
+  // 1. LRCLIB (free, no key needed)
+  try {
+    const searchQ = encodeURIComponent(artist ? `${artist} ${query}` : query);
+    const r = await fetchAllowlisted(`https://lrclib.net/api/search?q=${searchQ}`, ['lrclib.net'], 7_000);
+    if (r) {
+      const list = await r.json().catch(() => []);
+      if (Array.isArray(list) && list.length) {
+        const hit = list.find(x => x.plainLyrics) || list.find(x => x.syncedLyrics);
+        if (hit) {
+          const text = String(hit.plainLyrics || stripSyncedTimestamps(hit.syncedLyrics) || '').trim();
+          if (text) {
+            return {
+              title: hit.trackName || query,
+              artist: hit.artistName || artist || 'Unknown',
+              source: 'LRCLIB',
+              lyrics: text,
+            };
+          }
+        }
+      }
+    }
+  } catch {}
+
+  // 2. Fallback: lyrics.ovh (requires artist + title)
+  if (artist && query) {
+    try {
+      const r = await fetchAllowlisted(
+        `https://api.lyrics.ovh/v1/${encodeURIComponent(artist)}/${encodeURIComponent(query)}`,
+        ['api.lyrics.ovh'],
+        7_000,
+      );
+      if (r) {
+        const data = await r.json().catch(() => ({}));
+        const text = String(data?.lyrics || '').trim();
+        if (text) {
+          return { title: query, artist, source: 'lyrics.ovh', lyrics: text };
+        }
+      }
+    } catch {}
+  }
+
+  return null;
+}
+
+function buildLyricsEmbed(info) {
+  const maxLen = 3950;
+  const body = info.lyrics.length > maxLen
+    ? `${info.lyrics.slice(0, maxLen).trim()}\n\n…*(lyrics truncated)*`
+    : info.lyrics;
+  return new EmbedBuilder()
+    .setColor(0x22c55e)
+    .setTitle(`📝 ${info.title}`.slice(0, 256))
+    .setDescription(body)
+    .setFooter({ text: `${info.artist} · Source: ${info.source}`.slice(0, 200) });
+}
+
+async function resolveSpotify(rawUrl, requestedBy) {
+  const u = new URL(rawUrl);
+  const m = u.pathname.match(/\/(?:intl-[a-z-]+\/)?(track|album|playlist)\/([A-Za-z0-9]+)/i);
+  if (!m) return [];
+  const kind = m[1].toLowerCase();
+  const id = m[2];
+  const embedUrl = `https://open.spotify.com/embed/${kind}/${encodeURIComponent(id)}`;
+  try {
+    const r = await fetchAllowlisted(embedUrl, ['open.spotify.com'], 9_000);
+    if (r) {
+      const html = await r.text();
+      const nextData = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+      if (nextData) {
+        const parsed = JSON.parse(nextData[1]);
+        const entity = parsed?.props?.pageProps?.state?.data?.entity;
+        if (entity) {
+          if (kind === 'track') {
+            const title = String(entity.title || entity.name || '').trim();
+            const artist = Array.isArray(entity.artists)
+              ? entity.artists.map(a => a.name).filter(Boolean).join(', ')
+              : '';
+            const thumb = entity.visualIdentity?.image?.[0]?.url || null;
+            if (title) {
+              return [{
+                title: title.slice(0, 140),
+                artist: artist || 'Spotify',
+                searchQuery: `${artist} ${title}`.trim(),
+                url: rawUrl,
+                source: 'resolve',
+                origin: 'spotify',
+                durationSec: Math.floor((Number(entity.duration) || 0) / 1000),
+                live: false,
+                thumbnail: thumb,
+                requestedBy,
+              }];
+            }
+          }
+          const trackList = Array.isArray(entity.trackList) ? entity.trackList.slice(0, 25) : [];
+          if (trackList.length) {
+            const cover = entity.visualIdentity?.image?.[0]?.url || null;
+            return trackList.map(t => {
+              const title = String(t.title || '').trim();
+              const artist = String(t.subtitle || '').replace(/\u00a0/g, ' ').trim();
+              return title ? {
+                title: title.slice(0, 140),
+                artist: artist || 'Spotify',
+                searchQuery: `${artist} ${title}`.trim(),
+                url: t.uri ? `https://open.spotify.com/track/${t.uri.split(':').pop()}` : rawUrl,
+                source: 'resolve',
+                origin: 'spotify',
+                durationSec: Math.floor((Number(t.duration) || 0) / 1000),
+                live: false,
+                thumbnail: cover,
+                requestedBy,
+              } : null;
+            }).filter(Boolean);
+          }
+        }
+      }
+    }
+  } catch {}
+
+  // Fallback to Spotify public oEmbed for single tracks
+  if (kind === 'track') {
+    try {
+      const r = await fetchAllowlisted(
+        `https://open.spotify.com/oembed?url=${encodeURIComponent(rawUrl)}`,
+        ['open.spotify.com'],
+        7_000,
+      );
+      if (r) {
+        const d = await r.json().catch(() => ({}));
+        if (d?.title) {
+          return [{
+            title: String(d.title).slice(0, 140),
+            artist: 'Spotify',
+            searchQuery: String(d.title),
+            url: rawUrl,
+            source: 'resolve',
+            origin: 'spotify',
+            durationSec: 0,
+            live: false,
+            thumbnail: d.thumbnail_url || null,
+            requestedBy,
+          }];
+        }
+      }
+    } catch {}
+  }
+  return [];
+}
+
+async function resolveDeezer(rawUrl, requestedBy) {
+  const u = new URL(rawUrl);
+  const m = u.pathname.match(/\/(?:[a-z]{2}\/)?(track|album|playlist)\/(\d+)/i);
+  if (!m) return [];
+  const kind = m[1].toLowerCase();
+  const id = m[2];
+  const r = await fetchAllowlisted(`https://api.deezer.com/${kind}/${id}`, ['api.deezer.com'], 8_000);
+  if (!r) return [];
+  const d = await r.json().catch(() => null);
+  if (!d || d.error) return [];
+  const mapTrack = (t, cover) => ({
+    title: String(t.title || 'Track').slice(0, 140),
+    artist: String(t.artist?.name || 'Deezer').slice(0, 100),
+    searchQuery: `${t.artist?.name || ''} ${t.title || ''}`.trim(),
+    url: t.link || rawUrl,
+    source: 'resolve',
+    origin: 'deezer',
+    durationSec: Number(t.duration) || 0,
+    live: false,
+    thumbnail: t.album?.cover_medium || cover || null,
+    requestedBy,
+  });
+  if (kind === 'track') return [mapTrack(d, d.album?.cover_medium)];
+  const list = Array.isArray(d.tracks?.data) ? d.tracks.data.slice(0, 25) : [];
+  return list.map(t => mapTrack(t, d.cover_medium || d.picture_medium));
+}
+
+async function resolveAppleMusic(rawUrl, requestedBy) {
+  const u = new URL(rawUrl);
+  const trackIdParam = u.searchParams.get('i');
+  const pathIdMatch = u.pathname.match(/\/(\d{6,14})(?:\/|$)/);
+  const id = /^\d{6,14}$/.test(trackIdParam || '') ? trackIdParam : (pathIdMatch ? pathIdMatch[1] : '');
+  if (!id) return [];
+  const r = await fetchAllowlisted(`https://itunes.apple.com/lookup?id=${id}&entity=song`, ['itunes.apple.com'], 8_000);
+  if (!r) return [];
+  const d = await r.json().catch(() => null);
+  const songs = (Array.isArray(d?.results) ? d.results : []).filter(x => x.wrapperType === 'track' && x.trackName).slice(0, 25);
+  return songs.map(s => ({
+    title: String(s.trackName).slice(0, 140),
+    artist: String(s.artistName || 'Apple Music').slice(0, 100),
+    searchQuery: `${s.artistName || ''} ${s.trackName}`.trim(),
+    url: s.trackViewUrl || rawUrl,
+    source: 'resolve',
+    origin: 'apple-music',
+    durationSec: Math.floor((Number(s.trackTimeMillis) || 0) / 1000),
+    live: false,
+    thumbnail: s.artworkUrl100 || null,
+    requestedBy,
+  }));
+}
+
 function formatSec(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
   const h = Math.floor(s / 3600);
@@ -226,7 +466,25 @@ async function resolveTracks(query, requestedBy = 'User', limit = 1) {
     }];
   }
 
-  // 2. YouTube URL or search via play-dl
+  // 2. Spotify URL (track, album, or playlist — no API key needed!)
+  if (/^https?:\/\/open\.spotify\.com\//i.test(q)) {
+    const sp = await resolveSpotify(q, requestedBy);
+    if (sp.length) return sp;
+  }
+
+  // 3. Deezer URL (track, album, or playlist)
+  if (/^https?:\/\/(?:www\.)?deezer\.com\//i.test(q)) {
+    const dz = await resolveDeezer(q, requestedBy);
+    if (dz.length) return dz;
+  }
+
+  // 4. Apple Music URL (song or album)
+  if (/^https?:\/\/music\.apple\.com\//i.test(q)) {
+    const am = await resolveAppleMusic(q, requestedBy);
+    if (am.length) return am;
+  }
+
+  // 5. YouTube URL or playlist via play-dl
   const ytType = play.yt_validate(q);
   if (ytType === 'video') {
     const info = await play.video_basic_info(q);
@@ -242,8 +500,26 @@ async function resolveTracks(query, requestedBy = 'User', limit = 1) {
       requestedBy,
     }];
   }
+  if (ytType === 'playlist') {
+    try {
+      const pl = await play.playlist_info(q, { incomplete: true });
+      const vids = (await pl.all_videos()).slice(0, 25);
+      if (vids.length) {
+        return vids.map(v => ({
+          title: String(v.title || 'YouTube Track').slice(0, 140),
+          artist: v.channel?.name || 'YouTube',
+          url: v.url,
+          source: 'youtube',
+          durationSec: Number(v.durationInSec) || 0,
+          live: Boolean(v.live),
+          thumbnail: v.thumbnails?.[v.thumbnails.length - 1]?.url || null,
+          requestedBy,
+        }));
+      }
+    } catch {}
+  }
 
-  // 3. SoundCloud URL
+  // 6. SoundCloud URL
   if (/soundcloud\.com\//i.test(q) && await ensureSoundCloud()) {
     try {
       const soType = await play.so_validate(q);
@@ -340,6 +616,17 @@ async function createResourceForTrack(st, track) {
       inputType: streamInfo.type,
       inlineVolume: true,
     });
+  }
+
+  if (track.source === 'resolve') {
+    const found = await resolveTracks(track.searchQuery || `${track.artist || ''} ${track.title}`.trim(), track.requestedBy, 1);
+    const playable = found.find(t => t.source === 'youtube' || t.source === 'soundcloud');
+    if (!playable) throw new Error(`Could not find playable audio for "${track.title}".`);
+    if (!track.durationSec && playable.durationSec) track.durationSec = playable.durationSec;
+    if (!track.thumbnail && playable.thumbnail) track.thumbnail = playable.thumbnail;
+    track.resolvedUrl = playable.url;
+    track.resolvedSource = playable.source;
+    return createResourceForTrack(st, { ...track, url: playable.url, source: playable.source });
   }
 
   throw new Error('Unsupported track source.');
@@ -468,6 +755,7 @@ function buildControls(guildId, st) {
     new ButtonBuilder().setCustomId(`music:act:voldown:${guildId}`).setLabel('Vol -15%').setStyle(ButtonStyle.Secondary).setEmoji('🔉'),
     new ButtonBuilder().setCustomId(`music:act:volup:${guildId}`).setLabel('Vol +15%').setStyle(ButtonStyle.Secondary).setEmoji('🔊'),
     new ButtonBuilder().setCustomId(`music:act:queue:${guildId}`).setLabel(`Queue (${st.queue.length})`).setStyle(ButtonStyle.Secondary).setEmoji('📜'),
+    new ButtonBuilder().setCustomId(`music:act:lyrics:${guildId}`).setLabel('Lyrics').setStyle(ButtonStyle.Secondary).setEmoji('📝'),
   );
   return [row1, row2];
 }
@@ -489,7 +777,7 @@ function buildNowPlayingEmbed(st) {
       { name: 'Requested by', value: String(t.requestedBy || 'User'), inline: true },
       { name: 'Volume', value: `${st.volume}%`, inline: true },
       { name: 'Loop', value: st.loop === 'off' ? 'Off' : st.loop === 'track' ? 'Track' : 'Queue', inline: true },
-      { name: 'Source', value: t.source.toUpperCase(), inline: true },
+      { name: 'Source', value: String(t.origin || t.source).toUpperCase(), inline: true },
       { name: 'Up Next', value: `${st.queue.length} track${st.queue.length === 1 ? '' : 's'}`, inline: true },
     );
   if (t.thumbnail && /^https?:\/\//i.test(t.thumbnail)) emb.setThumbnail(t.thumbnail);
@@ -622,6 +910,30 @@ async function enqueueAndPlay({ guild, voiceChannel, track, textChannelId = null
   return { queued: true, position: st.queue.length, state: st, track };
 }
 
+async function enqueueManyAndPlay({ guild, voiceChannel, tracks, textChannelId = null, logFn = null, onFinishCallback = null }) {
+  const list = (Array.isArray(tracks) ? tracks : []).filter(Boolean);
+  if (!list.length) throw new Error('No tracks to play.');
+  const st = getState(guild.id);
+  if (logFn) st.logFn = logFn;
+  if (onFinishCallback) st.onFinishCallback = onFinishCallback;
+  if (textChannelId) st.textChannelId = textChannelId;
+  const space = Math.max(0, MAX_QUEUE - st.queue.length);
+  if (space <= 0) throw new Error(`Queue is full (max ${MAX_QUEUE} tracks).`);
+  const toAdd = list.slice(0, space);
+  await connectForMusic(guild, voiceChannel, st);
+  const wasIdle = !st.current;
+  const startPos = st.queue.length + 1;
+  st.queue.push(...toAdd);
+  if (wasIdle) {
+    await playNext(st, false);
+    if (!st.current) {
+      throw new Error(st.lastError || 'Could not play that track (YouTube may be blocking this server IP — try /music radio or set YOUTUBE_COOKIE).');
+    }
+    return { queued: false, added: toAdd.length, state: st, track: st.current };
+  }
+  return { queued: true, added: toAdd.length, position: startPos, state: st, track: toAdd[0] };
+}
+
 const musicCommand = new SlashCommandBuilder()
   .setName('music')
   .setDescription('Play music, radio stations, and manage the voice channel queue')
@@ -649,7 +961,9 @@ const musicCommand = new SlashCommandBuilder()
   .addSubcommand(sc => sc.setName('shuffle').setDescription('Shuffle the upcoming queue'))
   .addSubcommand(sc => sc.setName('remove').setDescription('Remove a track from the queue by position')
     .addIntegerOption(o => o.setName('position').setDescription('Queue number').setRequired(true).setMinValue(1).setMaxValue(MAX_QUEUE)))
-  .addSubcommand(sc => sc.setName('clear').setDescription('Clear upcoming songs without stopping current track'));
+  .addSubcommand(sc => sc.setName('clear').setDescription('Clear upcoming songs without stopping current track'))
+  .addSubcommand(sc => sc.setName('lyrics').setDescription('Look up lyrics for the current song or any song title')
+    .addStringOption(o => o.setName('query').setDescription('Song title or Artist - Title (defaults to now playing)').setMaxLength(200)));
 
 async function handleSlash(i, { log, onFinishCallback }) {
   const sub = i.options.getSubcommand();
@@ -711,9 +1025,15 @@ async function handleSlash(i, { log, onFinishCallback }) {
 
       const tracks = await resolveTracks(query, i.user.displayName, 1);
       if (!tracks.length) {
-        return i.editReply({ content: 'Could not find a playable track for that query. Try `/music radio` or paste a direct audio URL.' });
+        return i.editReply({ content: 'Could not find a playable track for that query. Try `/music radio` or paste a YouTube, Spotify, Deezer, Apple Music, or SoundCloud link.' });
       }
-      const res = await enqueueAndPlay({ guild, voiceChannel: vc, track: tracks[0], textChannelId: i.channelId, logFn: log, onFinishCallback });
+      const res = await enqueueManyAndPlay({ guild, voiceChannel: vc, tracks, textChannelId: i.channelId, logFn: log, onFinishCallback });
+      if (res.added > 1) {
+        const msg = res.queued
+          ? `➕ Added **${res.added}** tracks starting at **#${res.position}**.`
+          : `🎵 Added **${res.added}** tracks from **${tracks[0].origin ? tracks[0].origin.toUpperCase() : 'playlist'}**!`;
+        return i.editReply({ content: msg, embeds: res.queued ? [] : [buildNowPlayingEmbed(st)], components: res.queued ? [] : buildControls(guild.id, st), allowedMentions: { parse: [] } });
+      }
       if (res.queued) {
         return i.editReply({ content: `➕ Queued **${tracks[0].title}** at position **#${res.position}** (\`${tracks[0].live ? 'LIVE' : formatSec(tracks[0].durationSec)}\`).`, allowedMentions: { parse: [] } });
       }
@@ -721,6 +1041,15 @@ async function handleSlash(i, { log, onFinishCallback }) {
     } catch (err) {
       return i.editReply({ content: err.message || 'Could not start playback.', allowedMentions: { parse: [] } });
     }
+  }
+
+  if (sub === 'lyrics') {
+    const query = i.options.getString('query') || st.current?.title || '';
+    if (!query) return i.reply({ content: 'Nothing is playing — pass a song name like `/music lyrics Bohemian Rhapsody`.', flags: MessageFlags.Ephemeral });
+    await i.deferReply();
+    const info = await fetchLyrics(query, i.options.getString('query') ? '' : (st.current?.artist || ''));
+    if (!info) return i.editReply({ content: `Could not find lyrics for **${query.slice(0, 80)}**. Try \`Artist - Title\`.` });
+    return i.editReply({ embeds: [buildLyricsEmbed(info)], allowedMentions: { parse: [] } });
   }
 
   if (sub === 'queue') {
@@ -792,6 +1121,20 @@ async function handleComponent(i, { log, onFinishCallback }) {
       await i.reply({ embeds: [buildQueueEmbed(st)], flags: MessageFlags.Ephemeral });
       return true;
     }
+    if (action === 'lyrics') {
+      if (!st.current) {
+        await i.reply({ content: 'Nothing is playing right now.', flags: MessageFlags.Ephemeral });
+        return true;
+      }
+      await i.deferReply({ flags: MessageFlags.Ephemeral });
+      const info = await fetchLyrics(st.current.title, st.current.artist || '');
+      if (!info) {
+        await i.editReply({ content: `No lyrics found for **${st.current.title}**.` });
+        return true;
+      }
+      await i.editReply({ embeds: [buildLyricsEmbed(info)], allowedMentions: { parse: [] } });
+      return true;
+    }
     const msg = applyControl(st, action);
     if (!st.current) {
       await i.update({ content: msg, embeds: [], components: [] });
@@ -804,16 +1147,93 @@ async function handleComponent(i, { log, onFinishCallback }) {
   return false;
 }
 
+async function handlePrefix(message, cmd, argsText, { log, onFinishCallback }) {
+  const guild = message.guild;
+  const st = getState(guild.id);
+  st.logFn = log;
+  st.onFinishCallback = onFinishCallback;
+  const reply = payload => message.reply(typeof payload === 'string'
+    ? { content: payload, allowedMentions: { parse: [], repliedUser: false } }
+    : { allowedMentions: { parse: [], repliedUser: false }, ...payload });
+
+  const c = String(cmd || '').toLowerCase();
+  if (c === 'play' || c === 'p') {
+    const vc = message.member?.voice?.channel;
+    if (!vc) return reply('Join a voice channel first so I know where to play music!');
+    if (!argsText) return reply('Provide a song title or YouTube / Spotify / Deezer / Apple Music / SoundCloud link.');
+    const wait = await reply('Tuning up the music player… 🎵').catch(() => null);
+    try {
+      const tracks = await resolveTracks(argsText, message.member?.displayName || message.author.username, 1);
+      if (!tracks.length) {
+        const msg = 'No playable track found. Try another search or paste a YouTube, Spotify, Deezer, Apple Music, or SoundCloud link.';
+        return wait ? wait.edit({ content: msg }) : reply(msg);
+      }
+      const res = await enqueueManyAndPlay({ guild, voiceChannel: vc, tracks, textChannelId: message.channelId, logFn: log, onFinishCallback });
+      if (res.queued) {
+        const msg = res.added > 1
+          ? `➕ Added **${res.added}** tracks starting at **#${res.position}**.`
+          : `➕ Queued **${tracks[0].title}** at **#${res.position}**.`;
+        return wait ? wait.edit({ content: msg }) : reply(msg);
+      }
+      const payload = { content: res.added > 1 ? `Added **${res.added}** tracks!` : '', embeds: [buildNowPlayingEmbed(st)], components: buildControls(guild.id, st) };
+      return wait ? wait.edit(payload) : reply(payload);
+    } catch (err) {
+      const msg = err.message || 'Could not play that track.';
+      return wait ? wait.edit({ content: msg }) : reply(msg);
+    }
+  }
+  if (c === 'radio') {
+    const vc = message.member?.voice?.channel;
+    if (!vc) return reply('Join a voice channel first!');
+    const station = RADIO_STATIONS.find(r => r.key === argsText.toLowerCase()) || RADIO_STATIONS[0];
+    try {
+      const track = { title: station.name, artist: station.artist, url: station.url, source: 'direct', durationSec: 0, live: true, thumbnail: null, requestedBy: message.member?.displayName || message.author.username };
+      const res = await enqueueAndPlay({ guild, voiceChannel: vc, track, textChannelId: message.channelId, logFn: log, onFinishCallback });
+      if (res.queued) return reply(`Queued **${track.title}** at #${res.position}.`);
+      return reply({ embeds: [buildNowPlayingEmbed(st)], components: buildControls(guild.id, st) });
+    } catch (err) {
+      return reply(err.message || 'Could not start radio.');
+    }
+  }
+  if (c === 'lyrics' || c === 'ly') {
+    const query = argsText || st.current?.title || '';
+    if (!query) return reply('Nothing is playing — try `lyrics Artist - Title`.');
+    const wait = await reply('Searching for lyrics… 📝').catch(() => null);
+    const info = await fetchLyrics(query, argsText ? '' : (st.current?.artist || ''));
+    if (!info) {
+      const msg = `Could not find lyrics for **${query.slice(0, 80)}**. Try \`Artist - Title\`.`;
+      return wait ? wait.edit({ content: msg }) : reply(msg);
+    }
+    return wait ? wait.edit({ content: '', embeds: [buildLyricsEmbed(info)] }) : reply({ embeds: [buildLyricsEmbed(info)] });
+  }
+  if (c === 'pause') return reply(applyControl(st, 'pause'));
+  if (c === 'resume' || c === 'unpause') return reply(applyControl(st, 'resume'));
+  if (c === 'skip' || c === 's' || c === 'next') return reply(applyControl(st, 'skip'));
+  if (c === 'stop' || c === 'dc') return reply(applyControl(st, 'stop'));
+  if (c === 'queue' || c === 'q') return reply({ embeds: [buildQueueEmbed(st)] });
+  if (c === 'np' || c === 'nowplaying') return reply({ embeds: [buildNowPlayingEmbed(st)], components: st.current ? buildControls(guild.id, st) : [] });
+  if (c === 'vol' || c === 'volume') return reply(applyControl(st, 'volume', argsText));
+  if (c === 'loop') return reply(applyControl(st, 'loop', argsText.toLowerCase()));
+  if (c === 'shuffle') return reply(applyControl(st, 'shuffle'));
+  if (c === 'clear') return reply(applyControl(st, 'clear'));
+  if (c === 'remove' || c === 'rm') return reply(applyControl(st, 'remove', argsText));
+  return false;
+}
+
 module.exports = {
   RADIO_STATIONS,
   musicCommand,
   isMusicActive,
   isSafeDirectAudioUrl,
+  fetchLyrics,
+  buildLyricsEmbed,
   getState,
   summaryForGuild,
   resolveTracks,
   enqueueAndPlay,
+  enqueueManyAndPlay,
   applyControl,
   handleSlash,
   handleComponent,
+  handlePrefix,
 };

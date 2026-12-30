@@ -70,6 +70,7 @@ function resolveTimeZone(raw) {
   return 'Asia/Manila';
 }
 const TIMEZONE = resolveTimeZone(process.env.TIMEZONE);
+const DEFAULT_PREFIX = String(process.env.BOT_PREFIX || '!').trim().slice(0, 5) || '!';
 const DEFAULT_REMINDER = 'Friendly reminder to hydrate, stretch, and check in!';
 const DEFAULT_FAVORITES = ['joke', 'meme', 'roast', 'trivia', 'wouldyourather', 'slots'];
 
@@ -99,6 +100,7 @@ const webBoardGames = new Map(); // id -> board game state (dashboard sandbox)
 
 const normalizeMatchMode = (val, allowed, fallback) => allowed.includes(val) ? val : fallback;
 const settings = id => (config.guilds[id] ||= {});
+const getGuildPrefix = id => (id && settings(id).prefix) ? String(settings(id).prefix) : DEFAULT_PREFIX;
 for (const g of Object.values(config.guilds)) {
   for (const rule of g.autoreacts || []) {
     rule.id ||= crypto.randomUUID();
@@ -242,6 +244,8 @@ const commands = [
       { name: 'Exact message', value: 'exact' },
       { name: 'Starts with', value: 'startsWith' }
     )),
+  command('prefix', 'View or change the text command prefix for this server')
+    .addStringOption(o => o.setName('value').setDescription('New prefix, e.g. ! or ? or . (max 5 chars)').setMaxLength(5)),
   ...fun.commands,
   ...fun.contextCommands,
   chess.chessCommand,
@@ -759,6 +763,15 @@ client.on(Events.InteractionCreate, async i => {
     const ok = await say(i.guild, channel.id, i.options.getString('message', true));
     return i.editReply(ok ? 'Sent.' : 'I cannot send messages there.');
   }
+  if (name === 'prefix') {
+    const raw = i.options.getString('value');
+    if (!raw) return i.editReply(`Current prefix: \`${getGuildPrefix(i.guildId)}\``);
+    const next = String(raw).trim().replace(/\s+/g, '').slice(0, 5);
+    if (!next) return i.editReply('Prefix cannot be empty or spaces.');
+    s.prefix = next;
+    save();
+    return i.editReply(`Prefix updated to \`${next}\`! Try \`${next}help\` or \`${next}play <song>\`.`);
+  }
 });
 
 function findCustomEmoji(guild, { id, name }) {
@@ -1002,6 +1015,7 @@ client.on(Events.MessageCreate, async message => {
   const content = message.content.toLowerCase().trim();
 
   // Custom !trigger commands configured from the web dashboard
+  let customMatched = false;
   const customList = settings(guild.id).customCommands || [];
   if (customList.length) {
     const matched = customList.find(c => {
@@ -1016,6 +1030,7 @@ client.on(Events.MessageCreate, async message => {
       return content === trig || content.startsWith(trig + ' ');
     });
     if (matched) {
+      customMatched = true;
       const ck = `${guild.id}:${matched.id}`;
       const cdMs = (Number.isInteger(matched.cooldown) ? matched.cooldown : 4) * 1000;
       if (Date.now() - (customCooldown.get(ck) || 0) >= cdMs) {
@@ -1026,8 +1041,65 @@ client.on(Events.MessageCreate, async message => {
     }
   }
 
-  // Auto-react rules (supports multi-channel, match mode, chance %, optional owner react)
+  // Built-in prefix commands (default "!", customizable per server via /prefix or BOT_PREFIX)
+  const prefix = getGuildPrefix(guild.id);
+  const rawTrimmed = message.content.trim();
   const isOwner = author.id === (process.env.OWNER_ID || guild.ownerId);
+  if (!customMatched && prefix && rawTrimmed.startsWith(prefix)) {
+    const rest = rawTrimmed.slice(prefix.length).trim();
+    if (rest) {
+      const spaceIdx = rest.search(/\s/);
+      const cmd = (spaceIdx === -1 ? rest : rest.slice(0, spaceIdx)).toLowerCase();
+      const argsText = spaceIdx === -1 ? '' : rest.slice(spaceIdx + 1).trim();
+      const musicAliases = new Set(['play', 'p', 'radio', 'lyrics', 'ly', 'pause', 'resume', 'unpause', 'skip', 's', 'next', 'stop', 'dc', 'queue', 'q', 'np', 'nowplaying', 'vol', 'volume', 'loop', 'shuffle', 'clear', 'remove', 'rm']);
+      if (musicAliases.has(cmd)) {
+        trackCommand(`prefix:${cmd}`);
+        await music.handlePrefix(message, cmd, argsText, { log, onFinishCallback: restoreAfkAfterMusic }).catch(err => {
+          log(`Prefix ${prefix}${cmd} failed: ${err.message}`, 'error');
+        });
+      } else if (cmd === 'help' || cmd === 'commands') {
+        const emb = new EmbedBuilder()
+          .setColor(0x5865f2)
+          .setTitle(`Commands · Prefix: ${prefix}`)
+          .setDescription([
+            `**Music** — \`${prefix}play <song/URL>\` (YouTube, Spotify, Deezer, Apple Music, SoundCloud), \`${prefix}radio\`, \`${prefix}lyrics [song]\`, \`${prefix}pause\`, \`${prefix}resume\`, \`${prefix}skip\`, \`${prefix}stop\`, \`${prefix}queue\`, \`${prefix}np\`, \`${prefix}vol <0-150>\`, \`${prefix}loop <off|track|queue>\`, \`${prefix}shuffle\``,
+            `**Games** — \`/chess\`, \`/connect4\`, \`/checkers\`, \`/othello\`, \`/tictactoe\`, \`/activity\``,
+            `**Utility** — \`${prefix}ping\`, \`${prefix}status\`, \`${prefix}prefix [new]\``,
+          ].join('\n\n'));
+        await message.reply({ embeds: [emb], allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+      } else if (cmd === 'ping') {
+        const wsPing = client.ws?.ping >= 0 ? Math.round(client.ws.ping) : '—';
+        await answer(`🏓 Pong! Gateway ping: **${wsPing}ms**`);
+      } else if (cmd === 'status') {
+        const s = settings(guild.id);
+        const start = since.get(guild.id);
+        await answer([
+          start ? `In <#${s.channel}> for ${duration(Date.now() - start)}` : 'Not in voice',
+          `Prefix: \`${prefix}\``,
+          `Ping: ${client.ws?.ping >= 0 ? Math.round(client.ws.ping) + 'ms' : '—'}`,
+          `Commands run: ${config.stats.totalCommands || 0}`,
+        ].join('\n'));
+      } else if (cmd === 'prefix') {
+        if (!argsText) {
+          await answer(`Current prefix: \`${prefix}\``);
+        } else if (!isOwner) {
+          await answer('Only the owner can change the prefix.');
+        } else {
+          const next = argsText.replace(/\s+/g, '').slice(0, 5);
+          if (!next) await answer('Prefix cannot be empty.');
+          else {
+            settings(guild.id).prefix = next;
+            save();
+            await answer(`Prefix updated to \`${next}\`! Try \`${next}help\`.`);
+          }
+        }
+      } else if (['chess', 'connect4', 'checkers', 'othello', 'tictactoe'].includes(cmd)) {
+        await answer(`Start **${cmd}** with the slash command \`/${cmd}\` to get the interactive board and green **Play on board** button!`);
+      }
+    }
+  }
+
+  // Auto-react rules (supports multi-channel, match mode, chance %, optional owner react)
   for (const rule of (settings(guild.id).autoreacts || [])) {
     if (rule.enabled === false) continue;
     if (isOwner && !rule.reactToOwner) continue;
