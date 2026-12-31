@@ -1660,7 +1660,11 @@
             <h1>Chess Arena</h1>
             <p>Play live Chess or Chess960 against the built-in AI (or pass-and-play), download board PNGs, and track active Discord /chess matches.</p>
           </div>
-          <button type="button" class="btn" id="chessNewTop">New Game</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <a class="btn secondary" href="/play" target="_blank" rel="noopener noreferrer" style="text-decoration:none;display:inline-flex;align-items:center;">Open Public Board</a>
+            <button type="button" class="btn secondary" id="chessCopyPublicBtn">Copy Public Link</button>
+            <button type="button" class="btn" id="chessNewTop">New Game</button>
+          </div>
         </div>
 
         <div class="panel" style="margin-bottom:16px;">
@@ -4682,6 +4686,7 @@ async function loadDiscordChess() {
 }
 
 $('chessNewTop').onclick = startNewWebChess;
+$('chessCopyPublicBtn').onclick = () => copyText(`${location.origin}/play`);
 $('chessMode').onchange = startNewWebChess;
 $('chessLevel').onchange = startNewWebChess;
 $('chessColor').onchange = startNewWebChess;

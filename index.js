@@ -2342,6 +2342,40 @@ async function readJsonBody(req, maxBytes = 50_000) {
   }
 }
 
+function isDiscordsaysHost(value) {
+  if (!value) return false;
+  let raw = String(value).split(',')[0].trim().toLowerCase();
+  if (!raw) return false;
+  try {
+    if (raw.includes('://')) raw = new URL(raw).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  const host = raw.replace(/:\d+$/, '');
+  return host === 'discordsays.com' || host.endsWith('.discordsays.com');
+}
+
+function isDiscordActivityRequest(req, url) {
+  if (url.searchParams.has('frame_id') || url.searchParams.has('instance_id') || url.searchParams.has('launch_id')) {
+    return true;
+  }
+  return isDiscordsaysHost(req.headers['x-forwarded-host'])
+    || isDiscordsaysHost(req.headers.host)
+    || isDiscordsaysHost(req.headers.origin)
+    || isDiscordsaysHost(req.headers.referer);
+}
+
+function servePublicPlayPage(res) {
+  const html = fs.readFileSync(path.join(__dirname, 'play.html'));
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "frame-ancestors 'self' https://discord.com https://*.discord.com https://*.discordsays.com;",
+  });
+  return res.end(html);
+}
+
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
@@ -2351,15 +2385,15 @@ async function handle(req, res) {
   }
 
   // ---- Public DisChess-style Activity endpoints (before Basic Auth) ----
-  if (req.method === 'GET' && (p === '/play' || p === '/play.html')) {
-    const html = fs.readFileSync(path.join(__dirname, 'play.html'));
-    res.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "frame-ancestors 'self' https://discord.com https://*.discord.com https://*.discordsays.com;",
-    });
-    return res.end(html);
+  // Discord Activity URL Mappings point "/" to this host (paths aren't allowed in URL Mappings),
+  // so detect Activity launches on "/" / "/index.html" and serve the public board without asking
+  // for the owner dashboard password.
+  if (req.method === 'GET' && (
+    p === '/play'
+    || p === '/play.html'
+    || ((p === '/' || p === '/index.html') && isDiscordActivityRequest(req, url))
+  )) {
+    return servePublicPlayPage(res);
   }
 
   if (req.method === 'GET' && p.startsWith('/discord-sdk/')) {
@@ -2487,7 +2521,7 @@ async function handle(req, res) {
         g.aiRecorded = false;
         g.aiWarning = aiMemory.getWarningLine(config, 'chess', g.aiLevel);
         g.evolutionNotice = '';
-        if (channelId && guildId) {
+        if (user && channelId && guildId) {
           chess.activeGames.set(g.id, g);
           chess.saveGames(config, save);
         } else {
@@ -2510,7 +2544,7 @@ async function handle(req, res) {
       g.aiRecorded = false;
       g.aiWarning = aiMemory.getWarningLine(config, type, g.aiLevel);
       g.evolutionNotice = '';
-      if (channelId && guildId) {
+      if (user && channelId && guildId) {
         boardgames.activeBoardGames.set(g.id, g);
         boardgames.saveGames(config, save);
       } else {
