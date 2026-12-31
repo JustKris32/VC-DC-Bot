@@ -212,6 +212,12 @@ function getNextNewYearCountdown(zp = getZonedParts(), sentKeys = []) {
   return { key: first.key, label: first.label, atLabel: first.atLabel, dateLabel: 'Dec 31' };
 }
 
+function buildCountdownBar(pct, width = 14) {
+  const clamped = Math.max(0, Math.min(100, pct));
+  const filled = Math.round((clamped / 100) * width);
+  return '▓'.repeat(filled) + '░'.repeat(Math.max(0, width - filled));
+}
+
 function buildNewYearCountdownPayload(milestone, year, guild, options = {}) {
   const ms = typeof milestone === 'string' ? findNewYearMilestone(milestone) : milestone;
   if (!ms) return null;
@@ -228,74 +234,225 @@ function buildNewYearCountdownPayload(milestone, year, guild, options = {}) {
   const prevYear = targetYear - 1;
   const ping = options.ping !== false;
   const prefix = ping ? '@everyone ' : '';
+  const serverName = guild?.name || 'our server';
 
-  let content = '';
-  let title = '';
-  let description = '';
-  let color = 0xf59e0b;
+  const HOUR_SCRIPTS = {
+    12: {
+      color: 0x38bdf8,
+      pingLine: `**12 hours left** till **${targetYear}**! Half a day to go!`,
+      title: `🕛 Halfway to ${targetYear}! — 12 Hours Left`,
+      body: `We’re officially on the final 12-hour stretch of **${prevYear}**. Deep breath, good vibes, and let’s finish the year strong.`,
+      prompt: `💬 **Warm-up question:** Describe your ${prevYear} in **three words** below!`,
+      next: '11 hours left',
+      pct: 5,
+    },
+    11: {
+      color: 0x6366f1,
+      pingLine: `**11 hours left** till **${targetYear}**!`,
+      title: `⏳ 11 Hours Left Until ${targetYear}`,
+      body: `Time is already sneaking up on us. Whether you’re chilling, cooking, commuting, or doomscrolling — you’re part of the countdown now.`,
+      prompt: `🎶 **Vibe check:** What song was your personal anthem of ${prevYear}? Queue it later with \`.play\`!`,
+      next: '10 hours left',
+      pct: 12,
+    },
+    10: {
+      color: 0x6366f1,
+      pingLine: `**10 hours left** till **${targetYear}**! Single digits soon!`,
+      title: `✨ 10 Hours Left Until ${targetYear}`,
+      body: `Double-digit final countdown! Only ten hours left of **${prevYear}** before we flip the calendar to something brand new.`,
+      prompt: `📸 **Memory drop:** What’s one random moment or screenshot from ${prevYear} that still makes you smile?`,
+      next: '9 hours left',
+      pct: 20,
+    },
+    9: {
+      color: 0x818cf8,
+      pingLine: `**9 hours left** till **${targetYear}** — we’re in single digits!`,
+      title: `🌙 9 Hours Left Until ${targetYear}`,
+      body: `Single digits unlocked! Every hour from here on out hits a little harder. Take a second to appreciate how far you made it this year.`,
+      prompt: `🍜 **Food check:** What’s on your New Year’s Eve menu tonight?`,
+      next: '8 hours left',
+      pct: 27,
+    },
+    8: {
+      color: 0x8b5cf6,
+      pingLine: `**8 hours left** till **${targetYear}**!`,
+      title: `💜 8 Hours Left Until ${targetYear}`,
+      body: `Eight hours — basically one good night of sleep (or one legendary Discord call). The energy in **${serverName}** is officially building.`,
+      prompt: `🏆 **Server awards:** Give a quick shoutout to someone in this server who made ${prevYear} better!`,
+      next: '7 hours left',
+      pct: 35,
+    },
+    7: {
+      color: 0xa855f7,
+      pingLine: `**7 hours left** till **${targetYear}**!`,
+      title: `🔮 7 Hours Left Until ${targetYear}`,
+      body: `Lucky number seven! You survived every awkward text, every Monday, every plot twist of **${prevYear}**. Respect.`,
+      prompt: `🗑️ **Leave it behind:** Drop ONE habit, stress, or annoyance you’re officially leaving in ${prevYear}.`,
+      next: '6 hours left',
+      pct: 43,
+    },
+    6: {
+      color: 0xc026d3,
+      pingLine: `**6 hours left** till **${targetYear}**! Quarter-day countdown!`,
+      title: `🎆 6 Hours Left Until ${targetYear}`,
+      body: `Only six hours left! If you haven’t grabbed your snacks, drinks, or comfy hoodie yet — this is your gentle nudge.`,
+      prompt: `🎯 **Manifesting:** What’s ONE realistic goal or dream you’re chasing in ${targetYear}?`,
+      next: '5 hours left',
+      pct: 52,
+    },
+    5: {
+      color: 0xec4899,
+      pingLine: `**5 hours left** till **${targetYear}**! Evening hype is on!`,
+      title: `🌆 5 Hours Left Until ${targetYear}!`,
+      body: `Five hours of **${prevYear}** left on the clock. Wrap up your errands, charge your phone, and get ready to spend the last stretch with the crew!`,
+      prompt: `😂 **Roast check:** What was your funniest fail or “why did I do that” moment in ${prevYear}?`,
+      next: '4 hours left',
+      pct: 60,
+    },
+    4: {
+      color: 0xf43f5e,
+      pingLine: `**4 hours left** till **${targetYear}**!`,
+      title: `🔥 4 Hours Left Until ${targetYear}!`,
+      body: `Four hours! That’s literally just dinner, a couple of games, a handful of songs, and boom — hello **${targetYear}**.`,
+      prompt: `♟️ **Hangout time:** Start a quick \`.play\` queue, challenge someone with \`/chess\`, or drop a \`/truthordare\`!`,
+      next: '3 hours left',
+      pct: 68,
+    },
+    3: {
+      color: 0xf97316,
+      pingLine: `**3 hours left** till **${targetYear}**! It’s getting real now!`,
+      title: `🧡 3 Hours Left Until ${targetYear}!`,
+      body: `Three hours left of **${prevYear}**! The group chat is warming up and the final chapter of the year is right here.`,
+      prompt: `💌 **Say it now:** Drop one thing you’re genuinely grateful for from ${prevYear}.`,
+      next: '2 hours left',
+      pct: 77,
+    },
+    2: {
+      color: 0xf59e0b,
+      pingLine: `**2 hours left** till **${targetYear}**! Almost time!`,
+      title: `✨ 2 Hours Left Until ${targetYear}!`,
+      body: `Two short hours until midnight! Make sure your glass is full, your speakers are ready, and your favorite people know they’re appreciated.`,
+      prompt: `🥂 **Quick poll:** Are you staying up past 2 AM tonight or knocking out right after the fireworks?`,
+      next: '1 hour left',
+      pct: 86,
+    },
+    1: {
+      color: 0xfbbf24,
+      pingLine: `**1 HOUR LEFT** till **${targetYear}**! Final hour of **${prevYear}**!`,
+      title: `⏰ THE FINAL HOUR — 1 Hour Left Until ${targetYear}!`,
+      body: `This is it — the **very last hour** of **${prevYear}**.\nTake a moment to breathe it all in. Thank you for laughing, talking, playing, and sticking around through another wild year.`,
+      prompt: `🎙️ **Roll call:** React or say hello in chat if you’re ringing in **${targetYear}** right here with us!`,
+      next: '30 minutes left',
+      pct: 92,
+    },
+  };
 
-  if (ms.kind === 'hour') {
-    if (ms.value === 1) {
-      content = `${prefix}⏰ **1 hour left** till New Year's **${targetYear}**! Final hour!`;
-      title = `⏰ 1 Hour Left Until ${targetYear}!`;
-      description = `We’re entering the final hour of **${prevYear}**! Minute countdown starts at **30 minutes left**. 🥂`;
-      color = 0xfb923c;
-    } else {
-      content = `${prefix}⏳ **${ms.value} hours left** till New Year's **${targetYear}**!`;
-      title = `⏳ ${ms.value} Hours Left Until ${targetYear}!`;
-      description = `The countdown to **${targetYear}** is on! Hang out and get ready to celebrate together. 🎆`;
-      color = 0xfbbf24;
-    }
-  } else if (ms.kind === 'minute') {
-    if (ms.value === 30) {
-      content = `${prefix}🔥 **30 minutes left** till New Year's **${targetYear}**!`;
-      title = `🔥 30 Minutes Left Until ${targetYear}!`;
-      description = `Half an hour to go! Next alert at **20 minutes left**. 🥂`;
-      color = 0xfb923c;
-    } else if (ms.value === 20) {
-      content = `${prefix}🔥 **20 minutes left** till New Year's **${targetYear}**!`;
-      title = `🔥 20 Minutes Left Until ${targetYear}!`;
-      description = `Twenty minutes left — grab your snacks and drinks! Next alert at **10 minutes left**. 🎉`;
-      color = 0xf97316;
-    } else if (ms.value === 10) {
-      content = `${prefix}🎊 **10 minutes left** till New Year's **${targetYear}**!`;
-      title = `🎊 10 Minutes Left Until ${targetYear}!`;
-      description = `Ten minutes to go! Hop into voice chat if you want to count down together! Next alert at **5 minutes left**. 🎆`;
-      color = 0xf97316;
-    } else {
-      content = `${prefix}✨ **5 minutes left** till New Year's **${targetYear}**! Almost midnight!`;
-      title = `✨ 5 Minutes Left Until ${targetYear}!`;
-      description = `FIVE minutes left in **${prevYear}**! Get ready for **60 seconds left**! 🥂✨`;
-      color = 0xef4444;
-    }
-  } else if (ms.kind === 'second') {
-    if (ms.value === 60) {
-      content = `${prefix}🚨 **60 seconds left** till New Year's **${targetYear}**!`;
-      title = `🚨 60 Seconds Left Until ${targetYear}!`;
-      description = `One final minute! Counting down **50, 40, 30, 20**, then **10 → 0**! 🎆`;
-      color = 0xef4444;
-    } else if (ms.value === 20) {
-      content = `${prefix}🔥 **20 seconds left** till New Year's **${targetYear}**!`;
-      title = `🔥 20 Seconds Left Until ${targetYear}!`;
-      description = `Final countdown **10 → 0** starts in ten seconds! 🥂🎇`;
-      color = 0xef4444;
-    } else {
-      content = `${prefix}⏱️ **${ms.value} seconds left** till New Year's **${targetYear}**!`;
-      title = `⏱️ ${ms.value} Seconds Left Until ${targetYear}!`;
-      description = `Almost time for **${targetYear}**! Get ready!! 🎆`;
-      color = 0xef4444;
-    }
-  }
+  const MINUTE_SCRIPTS = {
+    30: {
+      color: 0xfb923c,
+      pingLine: `**30 minutes left** till **${targetYear}**! Half an hour to go!`,
+      title: `🥂 30 Minutes Left Until ${targetYear}!`,
+      body: `Thirty minutes! From here we’re counting in minutes. Pour your drinks, pause the arguments, and put on your favorite midnight song!`,
+      prompt: `🎶 **Final soundtrack:** What song should play at **11:59** tonight?`,
+      next: '20 minutes left',
+      pct: 95,
+    },
+    20: {
+      color: 0xf97316,
+      pingLine: `**20 minutes left** till **${targetYear}**!`,
+      title: `🔥 20 Minutes Left Until ${targetYear}!`,
+      body: `Twenty tiny minutes left in **${prevYear}**! Stop whatever boring task you’re still doing — it can wait until **${targetYear}**!`,
+      prompt: `📱 **Last call:** Text the people you love and tell them Happy New Year before the signal jams!`,
+      next: '10 minutes left',
+      pct: 97,
+    },
+    10: {
+      color: 0xf43f5e,
+      pingLine: `**10 MINUTES LEFT** till **${targetYear}**! Gather up!`,
+      title: `🎊 10 Minutes Left Until ${targetYear}!`,
+      body: `**TEN. MINUTES.** Hop into voice chat if you want to scream the countdown together, or stay right here in **#general** and watch the final seconds fly!`,
+      prompt: `🎆 **One last wish:** Drop your first wish for **${targetYear}** right now!`,
+      next: '5 minutes left',
+      pct: 98,
+    },
+    5: {
+      color: 0xef4444,
+      pingLine: `**5 MINUTES LEFT** till **${targetYear}**! Heartbeat check!`,
+      title: `🚨 5 MINUTES LEFT UNTIL ${targetYear}!`,
+      body: `Five minutes until we leave **${prevYear}** behind forever!\nEyes on the clock — at **23:59**, we drop into seconds: **60 → 50 → 40 → 30 → 20 → 10… 0!**`,
+      prompt: `🥂 **Stand by everyone!** Make a wish, grab your cup, and get ready.`,
+      next: '60 seconds left',
+      pct: 99,
+    },
+  };
+
+  const SECOND_SCRIPTS = {
+    60: {
+      color: 0xef4444,
+      pingLine: `**60 SECONDS LEFT** till **${targetYear}**!!`,
+      title: `🚨 60 SECONDS TO ${targetYear}!`,
+      body: `**ONE. LAST. MINUTE. OF ${prevYear}!!**\nPut everything down and stay right here!`,
+      next: '50 seconds left',
+      pct: 99,
+    },
+    50: {
+      color: 0xf43f5e,
+      pingLine: `**50 seconds left** till **${targetYear}**!`,
+      title: `⏱️ 50 Seconds Left!`,
+      body: `**Fifty seconds!** Everything from **${prevYear}** is about to become a memory. ✨`,
+      next: '40 seconds left',
+      pct: 99,
+    },
+    40: {
+      color: 0xf97316,
+      pingLine: `**40 seconds left** till **${targetYear}**!`,
+      title: `🔥 40 Seconds Left!`,
+      body: `**Forty seconds!** Smile, take a deep breath, and feel that midnight magic. 🎆`,
+      next: '30 seconds left',
+      pct: 99,
+    },
+    30: {
+      color: 0xf59e0b,
+      pingLine: `**30 seconds left** till **${targetYear}**!`,
+      title: `🥂 30 Seconds Left!`,
+      body: `**Half a minute!** Glasses up — **${targetYear}** is knocking at the door!`,
+      next: '20 seconds left',
+      pct: 99,
+    },
+    20: {
+      color: 0xfbbf24,
+      pingLine: `**20 seconds left** till **${targetYear}**! HERE WE GO!`,
+      title: `🎇 20 SECONDS LEFT — FINAL COUNTDOWN IN 10!`,
+      body: `Get ready to count out loud!! **10 → 0** starts right after this! 🥂✨`,
+      next: '10 → 0 (plain text)',
+      pct: 100,
+    },
+  };
+
+  const script = ms.kind === 'hour'
+    ? HOUR_SCRIPTS[ms.value]
+    : ms.kind === 'minute'
+      ? MINUTE_SCRIPTS[ms.value]
+      : SECOND_SCRIPTS[ms.value];
+
+  const bar = buildCountdownBar(script?.pct ?? 50);
+  const parts = [
+    script?.body || `The countdown to **${targetYear}** is on!`,
+    script?.prompt ? `\n${script.prompt}` : '',
+    `\n\`${bar}\` **${script?.pct ?? 50}%** to **${targetYear}**`,
+  ].filter(Boolean);
 
   const emb = new EmbedBuilder()
-    .setColor(color)
-    .setTitle(title)
-    .setDescription(description)
-    .setFooter({ text: `New Year Countdown · ${guild?.name || 'Celebration'} · ${TIMEZONE}`.slice(0, 200) })
+    .setColor(script?.color ?? 0xf59e0b)
+    .setTitle(script?.title || `⏳ ${ms.label} until ${targetYear}`)
+    .setDescription(parts.join('\n'))
+    .setFooter({
+      text: `${serverName} · Next: ${script?.next || 'Midnight'} · ${TIMEZONE}`.slice(0, 200),
+    })
     .setTimestamp();
 
   return {
-    content,
+    content: `${prefix}🎆 ${script?.pingLine || `**${ms.label}** till **${targetYear}**!`}`,
     embeds: [emb],
     allowedMentions: { parse: ping ? ['everyone'] : [] },
   };
