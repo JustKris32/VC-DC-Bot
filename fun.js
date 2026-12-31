@@ -725,7 +725,7 @@ const COMMAND_SPECS = [
   },
   {
     name: 'roast', category: 'comedy', label: 'Roast', description: 'Playful friendly burn for someone',
-    options: [{ name: 'target', type: 'string', description: 'Name or user', required: false, maxLength: 60 }],
+    options: [{ name: 'target', type: 'user', description: 'Who to roast', required: false }],
   },
   {
     name: 'showerthought', category: 'comedy', label: 'Shower Thought', description: 'Random brain-melting thought',
@@ -815,17 +815,17 @@ const COMMAND_SPECS = [
   // Social
   {
     name: 'compliment', category: 'social', label: 'Compliment', description: 'Hype up a friend',
-    options: [{ name: 'target', type: 'string', description: 'Name or user', required: false, maxLength: 60 }],
+    options: [{ name: 'target', type: 'user', description: 'Who to compliment', required: false }],
   },
   {
     name: 'pickup', category: 'social', label: 'Pickup Line', description: 'Smooth or painfully cheesy line',
-    options: [{ name: 'target', type: 'string', description: 'Name or user', required: false, maxLength: 60 }],
+    options: [{ name: 'target', type: 'user', description: 'Who to send the pickup line to', required: false }],
   },
   {
     name: 'ship', category: 'social', label: 'Ship Meter', description: 'Compatibility score & ship name',
     options: [
-      { name: 'first', type: 'string', description: 'First person', required: true, maxLength: 50 },
-      { name: 'second', type: 'string', description: 'Second person', required: true, maxLength: 50 },
+      { name: 'first', type: 'user', description: 'First person', required: true },
+      { name: 'second', type: 'user', description: 'Second person', required: true },
     ],
   },
   {
@@ -834,7 +834,7 @@ const COMMAND_SPECS = [
   },
   {
     name: 'vibe', category: 'social', label: 'Vibe Check', description: 'Inspect current aura & vibe score',
-    options: [{ name: 'target', type: 'string', description: 'Who to scan', required: false, maxLength: 60 }],
+    options: [{ name: 'target', type: 'user', description: 'Who to scan', required: false }],
   },
 
   // Text tools
@@ -911,7 +911,7 @@ const COMMAND_SPECS = [
   { name: 'dadjoke', category: 'comedy', label: 'Dad Joke', description: 'Classic groan-worthy dad joke', options: [] },
   {
     name: 'rizz', category: 'social', label: 'Rizz Check', description: 'Measure someone\'s rizz score out of 100',
-    options: [{ name: 'target', type: 'string', description: 'Name or user', required: false, maxLength: 60 }],
+    options: [{ name: 'target', type: 'user', description: 'Who to measure', required: false }],
   },
   {
     name: 'aura', category: 'comedy', label: 'Aura Points', description: 'Judge a moment and award + or - aura',
@@ -939,7 +939,7 @@ const COMMAND_SPECS = [
   { name: 'scramble', category: 'games', label: 'Word Scramble', description: 'Unscramble a word with hint & hidden answer', options: [] },
   {
     name: 'redflag', category: 'social', label: 'Red / Green Flag', description: 'Funny fictional red flag + green flag',
-    options: [{ name: 'target', type: 'string', description: 'Name or user', required: false, maxLength: 60 }],
+    options: [{ name: 'target', type: 'user', description: 'Who to inspect', required: false }],
   },
   {
     name: 'timestamp', category: 'tools', label: 'Timestamp', description: 'Create copyable Discord relative timestamps',
@@ -1345,8 +1345,23 @@ const IMAGE_COMMANDS = new Set(['cat', 'catboy', 'dog', 'shiba', 'fox', 'duck'])
 // Shared command runner returning a structured payload usable by BOTH web UI and Discord
 async function executeLocal(name, args = {}, context = {}) {
   const actor = context.actor || 'You';
-  const target = String(args.target || '').trim().slice(0, 60) || actor;
+  const labels = context.labels || {};
   const { config, save, client, guild } = context;
+  const resolveLabel = (rawVal, providedLabel) => {
+    if (providedLabel) return String(providedLabel).trim().slice(0, 60);
+    const str = String(rawVal || '').trim();
+    const m = str.match(/^<@!?(\d{15,22})>$/);
+    if (m) {
+      const id = m[1];
+      const member = guild?.members?.cache?.get(id);
+      const user = client?.users?.cache?.get(id);
+      const found = member?.displayName || user?.globalName || user?.displayName || user?.username;
+      if (found) return String(found).trim().slice(0, 60);
+    }
+    return str.slice(0, 60);
+  };
+  const target = String(args.target || '').trim().slice(0, 60) || actor;
+  const targetLabel = resolveLabel(args.target, labels.target) || actor;
 
   if (name === 'help') {
     const lines = COMMAND_SPECS.map(c => `/${c.name} — ${c.description}`);
@@ -1435,18 +1450,18 @@ async function executeLocal(name, args = {}, context = {}) {
 
   if (name === 'roast') {
     const line = pick(ROASTS).replaceAll('{t}', target);
-    return { ok: true, name, title: `Roast for ${target}`, embed: { title: `Roast · ${target}`, description: line, color: 0xef4444 }, text: line };
+    return { ok: true, name, title: `Roast for ${targetLabel}`, embed: { title: `Roast · ${targetLabel}`, description: line, color: 0xef4444 }, text: line };
   }
 
   if (name === 'compliment') {
     const line = pick(COMPLIMENTS).replaceAll('{t}', target);
-    return { ok: true, name, title: `Compliment for ${target}`, embed: { title: `Compliment · ${target}`, description: line, color: 0x22c55e }, text: line };
+    return { ok: true, name, title: `Compliment for ${targetLabel}`, embed: { title: `Compliment · ${targetLabel}`, description: line, color: 0x22c55e }, text: line };
   }
 
   if (name === 'pickup') {
     const prefix = args.target ? `Hey ${target} — ` : '';
     const line = prefix + pick(PICKUPS);
-    return { ok: true, name, title: 'Pickup Line', embed: { title: 'Pickup Line', description: line, color: 0xec4899 }, text: line };
+    return { ok: true, name, title: 'Pickup Line', embed: { title: args.target ? `Pickup Line · ${targetLabel}` : 'Pickup Line', description: line, color: 0xec4899 }, text: line };
   }
 
   if (name === 'wouldyourather') {
@@ -1625,15 +1640,17 @@ async function executeLocal(name, args = {}, context = {}) {
   if (name === 'ship') {
     const first = String(args.first || '').trim().slice(0, 50);
     const second = String(args.second || '').trim().slice(0, 50);
-    if (!first || !second) return { ok: false, error: 'Enter two names to ship.' };
-    const ordered = [first.toLowerCase(), second.toLowerCase()].sort().join(':');
+    const firstLabel = resolveLabel(first, labels.first);
+    const secondLabel = resolveLabel(second, labels.second);
+    if (!first || !second) return { ok: false, error: 'Select two people to ship.' };
+    const ordered = [firstLabel.toLowerCase(), secondLabel.toLowerCase()].sort().join(':');
     const score = deterministicScore(ordered);
     const verdict = score >= 90 ? 'Soulmates. Book the venue.'
       : score >= 70 ? 'Serious chemistry going on here.'
       : score >= 50 ? 'Could work with good playlists and snacks.'
       : score >= 25 ? 'Better as teammates than soulmates.'
       : 'Pure chaos. Keep them in separate channels.';
-    const combined = shipName(first, second);
+    const combined = shipName(firstLabel, secondLabel);
     const desc = `${first} + ${second} → **${combined}**\n\n\`${progressBar(score)}\` **${score}%**\n${verdict}`;
     return { ok: true, name, title: `Ship · ${combined}`, embed: { title: `${combined} — ${score}%`, description: desc, color: score >= 70 ? 0xec4899 : 0x5865f2 }, text: `${combined}: ${score}% — ${verdict}` };
   }
@@ -1658,9 +1675,9 @@ async function executeLocal(name, args = {}, context = {}) {
     return {
       ok: true,
       name,
-      title: `Vibe Check · ${target}`,
+      title: `Vibe Check · ${targetLabel}`,
       embed: {
-        title: `Vibe Check · ${target}`,
+        title: `Vibe Check · ${targetLabel}`,
         color: pickColor(),
         description: `\`${progressBar(score)}\` **${score}%**\nAura: ${aura}\nStatus: ${mood}`,
       },
@@ -1794,7 +1811,7 @@ async function executeLocal(name, args = {}, context = {}) {
   }
 
   if (name === 'rizz') {
-    const score = deterministicScore(`rizz:${target}:${new Date().toISOString().slice(0, 10)}`);
+    const score = deterministicScore(`rizz:${targetLabel}:${new Date().toISOString().slice(0, 10)}`);
     const tier = score >= 90 ? 'Unstoppable. Please share the tutorial.'
       : score >= 70 ? 'Smooth operator energy.'
       : score >= 45 ? 'Works occasionally if they laugh easily.'
@@ -1803,8 +1820,8 @@ async function executeLocal(name, args = {}, context = {}) {
     return {
       ok: true,
       name,
-      title: `Rizz Check · ${target}`,
-      embed: { title: `Rizz Check · ${target}`, description: `\`${progressBar(score)}\` **${score}%**\n${tier}`, color: score >= 70 ? 0xec4899 : 0x5865f2 },
+      title: `Rizz Check · ${targetLabel}`,
+      embed: { title: `Rizz Check · ${targetLabel}`, description: `\`${progressBar(score)}\` **${score}%**\n${tier}`, color: score >= 70 ? 0xec4899 : 0x5865f2 },
       text: `${target}'s rizz today: ${score}% — ${tier}`,
     };
   }
@@ -1928,9 +1945,9 @@ async function executeLocal(name, args = {}, context = {}) {
     return {
       ok: true,
       name,
-      title: `Flags · ${target}`,
+      title: `Flags · ${targetLabel}`,
       embed: {
-        title: `Flags · ${target}`,
+        title: `Flags · ${targetLabel}`,
         color: 0xec4899,
         fields: [
           { name: 'Red Flag', value: red },
@@ -2459,11 +2476,24 @@ async function handle(i, { config, save, snipes, lastStickers, trackCommand }) {
 
   // Unified commands using executeLocal
   const args = {};
+  const labels = {};
   const spec = COMMAND_SPECS.find(c => c.name === name);
   if (spec) {
     for (const opt of spec.options) {
-      if (opt.type === 'integer') args[opt.name] = i.options.getInteger(opt.name);
-      else args[opt.name] = i.options.getString(opt.name);
+      if (opt.type === 'integer') {
+        args[opt.name] = i.options.getInteger(opt.name);
+      } else if (opt.type === 'user') {
+        const u = i.options.getUser(opt.name);
+        if (u) {
+          args[opt.name] = `<@${u.id}>`;
+          const member = i.guild?.members?.cache?.get(u.id);
+          labels[opt.name] = member?.displayName || u.globalName || u.displayName || u.username;
+        } else {
+          args[opt.name] = null;
+        }
+      } else {
+        args[opt.name] = i.options.getString(opt.name);
+      }
     }
   }
 
@@ -2473,6 +2503,7 @@ async function handle(i, { config, save, snipes, lastStickers, trackCommand }) {
   await i.editReply({ content: loadingText, allowedMentions: { parse: [] } }).catch(() => {});
   const result = await executeLocal(name, args, {
     actor: i.user.displayName,
+    labels,
     config,
     save,
     client: i.client,
