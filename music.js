@@ -1,4 +1,5 @@
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
+const { Readable } = require('stream');
 const {
   SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder,
   ButtonStyle, StringSelectMenuBuilder, MessageFlags, PermissionFlagsBits,
@@ -10,17 +11,51 @@ const {
 const play = require('play-dl');
 
 const fs = require('fs');
-let ffmpegPath = 'ffmpeg';
-try {
-  const staticPath = require('ffmpeg-static');
-  if (staticPath) {
-    fs.accessSync(staticPath, fs.constants.X_OK);
-    ffmpegPath = staticPath;
-    process.env.FFMPEG_PATH ||= staticPath;
-  }
-} catch {
-  ffmpegPath = 'ffmpeg';
+
+function probeFfmpeg(candidate) {
+  if (!candidate) return null;
+  try {
+    const res = spawnSync(candidate, ['-version'], {
+      encoding: 'utf8',
+      timeout: 5_000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (!res.error && res.status === 0 && !res.signal) {
+      const firstLine = String(res.stdout || '').split(/\r?\n/)[0] || '';
+      return { path: candidate, version: firstLine.trim() };
+    }
+  } catch {}
+  return null;
 }
+
+function resolveFfmpeg() {
+  const candidates = [];
+  if (process.env.FFMPEG_PATH) candidates.push(process.env.FFMPEG_PATH);
+  // Prefer native system ffmpeg (avoids static-binary glibc DNS/TLS crashes & OOM issues on cloud hosts)
+  candidates.push('ffmpeg', '/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/nix/var/nix/profiles/default/bin/ffmpeg');
+  try {
+    const staticPath = require('ffmpeg-static');
+    if (staticPath) {
+      fs.accessSync(staticPath, fs.constants.X_OK);
+      candidates.push(staticPath);
+    }
+  } catch {}
+  const seen = new Set();
+  for (const c of candidates) {
+    if (!c || seen.has(c)) continue;
+    seen.add(c);
+    const ok = probeFfmpeg(c);
+    if (ok) {
+      process.env.FFMPEG_PATH = ok.path;
+      return ok;
+    }
+  }
+  return { path: 'ffmpeg', version: 'not found' };
+}
+
+const ffmpegInfo = resolveFfmpeg();
+const ffmpegPath = ffmpegInfo.path;
+console.log(`[music] Using ffmpeg: ${ffmpegPath} (${ffmpegInfo.version})`);
 
 // Optional YouTube cookie for cloud hosts (e.g., Railway) where datacenter IPs are challenged
 if (process.env.YOUTUBE_COOKIE) {
@@ -542,22 +577,90 @@ async function searchYouTubeMetadata(query, requestedBy = 'User', limit = 5) {
   }
 }
 
+function isHlsUrl(raw) {
+  return /\.m3u8(\?|$)|\/hls\/|playlist\.m3u8/i.test(String(raw || ''));
+}
+
+async function openNodeHttpStream(url, { isLive = false } = {}) {
+  const controller = new AbortController();
+  const connectTimer = setTimeout(() => controller.abort(new Error('Audio HTTP connection timed out.')), isLive ? 10_000 : 8_000);
+  try {
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36',
+        'Accept': '*/*',
+        'Icy-MetaData': '0',
+      },
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    clearTimeout(connectTimer);
+    if (!res.ok) {
+      res.body?.cancel?.().catch(() => {});
+      throw new Error(`Audio server returned HTTP ${res.status}.`);
+    }
+    const ctype = String(res.headers.get('content-type') || '').toLowerCase();
+    if (ctype.includes('text/html')) {
+      res.body?.cancel?.().catch(() => {});
+      throw new Error('Audio URL returned an HTML page instead of audio.');
+    }
+    if (!res.body) throw new Error('Audio server returned an empty response body.');
+    const nodeStream = Readable.fromWeb(res.body);
+    return { nodeStream, controller };
+  } catch (err) {
+    clearTimeout(connectTimer);
+    controller.abort();
+    throw err;
+  }
+}
+
 async function spawnFfmpegPcm(st, inputUrlOrStream, { seekSec = 0, isLive = false, verifyFirstByte = true } = {}) {
   killFfmpeg(st);
-  const args = ['-loglevel', 'warning'];
-  if (typeof inputUrlOrStream === 'string') {
+
+  let streamInput = inputUrlOrStream;
+  let fetchController = null;
+  let directUrl = false;
+
+  // Fetch non-HLS HTTP(S) audio via Node's native DNS/TLS stack and pipe bytes to ffmpeg stdin.
+  // This avoids static ffmpeg DNS/TLS segfaults (code null) in minimal Linux containers like Railway.
+  if (typeof inputUrlOrStream === 'string' && /^https?:\/\//i.test(inputUrlOrStream)) {
+    if (isHlsUrl(inputUrlOrStream)) {
+      directUrl = true;
+    } else {
+      const opened = await openNodeHttpStream(inputUrlOrStream, { isLive });
+      streamInput = opened.nodeStream;
+      fetchController = opened.controller;
+      st.streamAbort = fetchController;
+    }
+  }
+
+  // Keep memory footprint minimal for constrained containers (Railway hobby/trial RAM limits)
+  const args = ['-loglevel', 'warning', '-threads', '1', '-probesize', '128k', '-analyzeduration', '1000000'];
+  if (directUrl) {
     args.push('-user_agent', 'Mozilla/5.0');
     args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
+    if (seekSec > 0 && !isLive) {
+      args.push('-ss', String(Math.floor(seekSec)));
+    }
+    args.push('-i', inputUrlOrStream);
+  } else {
+    args.push('-i', 'pipe:0');
+    if (seekSec > 0 && !isLive) {
+      args.push('-ss', String(Math.floor(seekSec)));
+    }
   }
-  if (seekSec > 0 && !isLive) {
-    args.push('-ss', String(Math.floor(seekSec)));
-  }
-  args.push('-i', typeof inputUrlOrStream === 'string' ? inputUrlOrStream : 'pipe:0');
   const af = AUDIO_FILTERS[st.filter || 'off'];
   if (af) args.push('-af', af);
   args.push('-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
 
-  const proc = spawn(ffmpegPath, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  let proc;
+  try {
+    proc = spawn(ffmpegPath, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch (err) {
+    try { fetchController?.abort(); } catch {}
+    if (st.streamAbort === fetchController) st.streamAbort = null;
+    throw new Error(`ffmpeg failed to start (${ffmpegPath}): ${err.message}`);
+  }
   st.ffmpegProc = proc;
   let lastStderr = '';
   proc.stderr?.on('data', chunk => {
@@ -565,16 +668,21 @@ async function spawnFfmpegPcm(st, inputUrlOrStream, { seekSec = 0, isLive = fals
     if (text) lastStderr = text.slice(-240);
   });
   proc.on('error', err => {
-    st.lastError = `ffmpeg error: ${err.message}`;
+    st.lastError = `ffmpeg error (${ffmpegPath}): ${err.message}`;
   });
-  proc.on('close', code => {
-    if (code && code !== 0 && code !== 255 && lastStderr) {
-      st.logFn?.(`ffmpeg exited (${code}): ${lastStderr}`, 'error');
+  proc.on('close', (code, signal) => {
+    if (fetchController && st.streamAbort === fetchController) {
+      try { fetchController.abort(); } catch {}
+      st.streamAbort = null;
+    }
+    if ((signal && signal !== 'SIGKILL') || (code && code !== 0 && code !== 255)) {
+      const reason = signal ? `signal ${signal}` : `code ${code}`;
+      st.logFn?.(`ffmpeg exited (${reason}, ${ffmpegPath})${lastStderr ? `: ${lastStderr}` : ''}`, 'error');
     }
   });
-  if (typeof inputUrlOrStream !== 'string' && inputUrlOrStream?.pipe) {
-    inputUrlOrStream.on('error', () => { try { proc.stdin.end(); } catch {} });
-    inputUrlOrStream.pipe(proc.stdin).on('error', () => {});
+  if (!directUrl && streamInput?.pipe) {
+    streamInput.on('error', () => { try { proc.stdin.end(); } catch {} });
+    streamInput.pipe(proc.stdin).on('error', () => {});
   } else {
     try { proc.stdin.end(); } catch {}
   }
@@ -591,6 +699,8 @@ async function spawnFfmpegPcm(st, inputUrlOrStream, { seekSec = 0, isLive = fals
         proc.removeListener('error', onErr);
         proc.removeListener('close', onClose);
         if (err) {
+          try { fetchController?.abort(); } catch {}
+          if (st.streamAbort === fetchController) st.streamAbort = null;
           try { proc.kill('SIGKILL'); } catch {}
           if (st.ffmpegProc === proc) st.ffmpegProc = null;
           reject(err);
@@ -604,9 +714,12 @@ async function spawnFfmpegPcm(st, inputUrlOrStream, { seekSec = 0, isLive = fals
         proc.stdout.unshift(chunk);
         done(null);
       };
-      const onErr = err => done(new Error(`ffmpeg failed to start: ${err.message}`));
-      const onClose = code => done(new Error(lastStderr || `Stream ended before audio started (code ${code}).`));
-      const timer = setTimeout(() => done(new Error('Audio stream timed out before producing sound.')), isLive ? 9_000 : 7_000);
+      const onErr = err => done(new Error(`ffmpeg failed to start (${ffmpegPath}): ${err.message}`));
+      const onClose = (code, signal) => {
+        const why = signal ? `signal ${signal}` : `code ${code}`;
+        done(new Error(lastStderr || `Stream ended before audio started (${why}, ffmpeg=${ffmpegPath}).`));
+      };
+      const timer = setTimeout(() => done(new Error('Audio stream timed out before producing sound.')), isLive ? 10_000 : 8_000);
       proc.stdout.once('data', onData);
       proc.once('error', onErr);
       proc.once('close', onClose);
@@ -953,6 +1066,7 @@ function getState(guildId) {
       current: null,
       resource: null,
       ffmpegProc: null,
+      streamAbort: null,
       volume: 80, // 0..150
       loop: 'off', // 'off' | 'track' | 'queue'
       filter: 'off',
@@ -986,6 +1100,10 @@ function getState(guildId) {
 }
 
 function killFfmpeg(st) {
+  if (st.streamAbort) {
+    try { st.streamAbort.abort(); } catch {}
+    st.streamAbort = null;
+  }
   if (st.ffmpegProc) {
     try { st.ffmpegProc.kill('SIGKILL'); } catch {}
     st.ffmpegProc = null;
@@ -1159,11 +1277,17 @@ async function tryPlayResolvedCandidates(st, track, seekSec = 0) {
   let scCandidates = [];
   for (const searchQ of queries) {
     const found = await resolveSoundCloudV2Track(searchQ, track.requestedBy, 5, meta);
+    if (!found.length) {
+      st.logFn?.(`SoundCloud search returned no results for "${searchQ}".`, 'voice');
+    }
     if (found.length) scCandidates = [...scCandidates, ...found];
     const fullSc = found.filter(c => !c.snipped);
     for (const cand of fullSc) {
       const streamUrl = await getSoundCloudStreamUrl(cand);
-      if (!streamUrl) continue;
+      if (!streamUrl) {
+        st.logFn?.(`SoundCloud stream URL unavailable for "${cand.title}".`, 'voice');
+        continue;
+      }
       try {
         const res = await spawnFfmpegPcm(st, streamUrl, { seekSec, isLive: false });
         if (!track.durationSec && cand.durationSec) track.durationSec = cand.durationSec;
