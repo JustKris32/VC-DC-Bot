@@ -2660,7 +2660,16 @@ function makeServerViews(id) {
     inbox: edited(el('select')),
     joinAt: edited(el('input', { type: 'time' })),
     leaveAt: edited(el('input', { type: 'time' })),
+    nyEnabled: edited(el('select')),
+    nyCountdown: edited(el('select')),
+    nyChannel: edited(el('select')),
+    nyText: edited(el('textarea', { rows: 8, maxLength: 3800 })),
+    nyStatus: el('p', { className: 'sub', style: 'margin-top:6px;' }),
   };
+  v.nyEnabled.add(new Option('On (auto-send Jan 1 at 00:00)', 'on'));
+  v.nyEnabled.add(new Option('Off', 'off'));
+  v.nyCountdown.add(new Option('On (@everyone: 12h–1h, then 30/20/10/5/1 min)', 'on'));
+  v.nyCountdown.add(new Option('Off', 'off'));
   for (const n of [1, 2, 3, 6, 12]) v.every.add(new Option(n === 1 ? 'Every hour' : `Every ${n} hours`, n));
   v.ccMatchMode.add(new Option('Prefix (!cmd or !cmd ...)', 'prefix'));
   v.ccMatchMode.add(new Option('Exact message only', 'exact'));
@@ -2978,6 +2987,29 @@ function makeServerViews(id) {
         if (await act('settings', { guildId: id, changes }, 'Settings saved')) clean(...settingKeys.map(k => v[k]));
       } }),
       el('button', { type: 'button', className: 'btn secondary', textContent: 'Send reminder now', onclick: () => act('remindnow', { guildId: id }, 'Reminder sent') })
+    )
+  ));
+
+  $('setServers').append(el('div', { className: 'panel', style: 'margin-top:16px;' },
+    el('h2', { textContent: 'Happy New Year Countdown & Midnight Letter' }),
+    v.nyStatus,
+    el('div', { className: 'row-2', style: 'margin-top:12px;' },
+      field('Midnight letter (Jan 1 at 00:00)', v.nyEnabled),
+      field('Countdown alerts (@everyone)', v.nyCountdown)
+    ),
+    field('Target channel', v.nyChannel),
+    field('Letter message (supports {year}, {prevYear}, {server})', v.nyText),
+    el('div', { className: 'btn-row', style: 'flex-wrap:wrap;' },
+      el('button', { type: 'button', className: 'btn', textContent: 'Save New Year settings', onclick: async () => {
+        if (await act('newyear/save', { guildId: id, enabled: v.nyEnabled.value === 'on', countdownEnabled: v.nyCountdown.value === 'on', channelId: v.nyChannel.value, text: v.nyText.value }, 'New Year settings saved')) {
+          clean(v.nyEnabled, v.nyCountdown, v.nyChannel, v.nyText);
+        }
+      } }),
+      el('button', { type: 'button', className: 'btn secondary', textContent: 'Send letter now (@everyone)', onclick: async () => {
+        if (await askConfirm('Send New Year letter now?', 'This will immediately post the letter with an @everyone ping to the selected channel (or #general).', 'Send now')) {
+          act('newyear/send', { guildId: id, channelId: v.nyChannel.value, text: v.nyText.value }, 'New Year letter sent!');
+        }
+      } })
     )
   ));
 
@@ -3410,6 +3442,21 @@ function render(d) {
     fillInput(v.reminderText, g.settings.reminderText);
     fillInput(v.joinAt, g.settings.joinAt);
     fillInput(v.leaveAt, g.settings.leaveAt);
+
+    if (g.newYear) {
+      fillSelect(v.nyEnabled, g.newYear.enabled ? 'on' : 'off');
+      fillSelect(v.nyCountdown, g.newYear.countdownEnabled !== false ? 'on' : 'off');
+      fillSelect(v.nyChannel, g.newYear.channelId || '', g.text, g.newYear.resolvedChannelName ? `Auto-detect (#${g.newYear.resolvedChannelName})` : 'Auto-detect (#general)');
+      fillInput(v.nyText, g.newYear.text || '');
+      const sentNote = g.newYear.lastSentYear ? ` · Last letter sent for ${g.newYear.lastSentYear}` : '';
+      const next = g.newYear.nextMilestone;
+      const nextNote = next ? ` · Next: ${next.label} (${next.dateLabel} at ${next.atLabel})` : '';
+      const where = g.newYear.resolvedChannelName ? '#' + g.newYear.resolvedChannelName : 'no writable channel found';
+      const cdState = g.newYear.countdownEnabled !== false ? 'Countdown ON (@everyone)' : 'Countdown OFF';
+      v.nyStatus.textContent = g.newYear.enabled
+        ? `Letter ON · ${cdState} · Jan 1, ${g.newYear.nextYear} (${g.newYear.timezone}) → ${where}${nextNote}${sentNote}`
+        : `Letter OFF · ${cdState} → ${where}${nextNote}${sentNote}`;
+    }
 
     v.chat.emojis = (g.emojis || []).slice(0, 30);
     v.drawArEmojis(g.emojis || []);
