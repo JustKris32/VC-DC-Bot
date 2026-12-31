@@ -126,6 +126,33 @@
     text-transform: uppercase;
     letter-spacing: .04em;
   }
+  .color-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    border: 1px solid rgba(255,255,255,0.22);
+    background: rgba(255,255,255,0.08);
+    color: var(--text);
+  }
+  .color-chip .swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+    border: 1px solid rgba(0,0,0,0.45);
+  }
+  .color-chip.c-white .swatch { background: #f8fafc; }
+  .color-chip.c-black .swatch { background: #0f172a; border-color: #94a3b8; }
+  .color-chip.c-red .swatch { background: #ef4444; }
+  .color-chip.c-yellow .swatch { background: #facc15; }
+  .color-chip.c-x .swatch { background: #60a5fa; }
+  .color-chip.c-o .swatch { background: #fb7185; }
   .score-box {
     font-weight: 800;
     font-size: 14px;
@@ -134,6 +161,16 @@
     border-radius: 8px;
     background: rgba(255,255,255,0.08);
     white-space: nowrap;
+  }
+  .score-box.clock-active {
+    background: rgba(245, 215, 66, 0.2);
+    color: #fef08a;
+    border: 1px solid rgba(245, 215, 66, 0.45);
+  }
+  .score-box.clock-low {
+    background: rgba(239, 68, 68, 0.28);
+    color: #fecaca;
+    border: 1px solid rgba(239, 68, 68, 0.6);
   }
 
   /* Board container */
@@ -508,11 +545,21 @@
   <div class="modal-card">
     <h3>Start a game</h3>
     <div class="game-opt-grid" id="gamesList"></div>
-    <div style="display:flex;gap:8px;align-items:center;margin-top:4px;">
-      <select id="newDiff" class="btn" style="flex:1;">
+    <div style="display:flex;gap:8px;align-items:center;margin-top:4px;flex-wrap:wrap;">
+      <select id="newDiff" class="btn" style="flex:1;min-width:120px;">
         <option value="easy">Easy (Chill)</option>
         <option value="medium" selected>Medium (Club)</option>
-        <option value="hard">Hard</option>
+        <option value="hard">Hard (GM)</option>
+      </select>
+      <select id="newTime" class="btn" style="flex:1;min-width:120px;">
+        <option value="1+0">1+0 Bullet</option>
+        <option value="3+0">3+0 Blitz</option>
+        <option value="3+2">3+2 Blitz</option>
+        <option value="5+0">5+0 Blitz</option>
+        <option value="5+3">5+3 Blitz</option>
+        <option value="10+0" selected>10+0 Rapid</option>
+        <option value="15+10">15+10 Rapid</option>
+        <option value="none">Unlimited</option>
       </select>
       <button type="button" class="btn" id="closeGamesBtn">Close</button>
     </div>
@@ -570,6 +617,16 @@ let flipped = false;
 let lastReactionAt = 0;
 let pendingPromo = null;
 let dragState = null;
+let gameFetchedAt = 0;
+
+function formatClockMs(ms) {
+  const totalSec = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 function toast(msg) {
   const t = $('toast');
@@ -686,7 +743,8 @@ async function loadOrCreateInitialGame() {
 
 async function startNewGame(type, difficulty = 'medium') {
   try {
-    const d = await apiPost('/api/activity/game/new', { type, difficulty });
+    const timeControl = $('newTime')?.value || '10+0';
+    const d = await apiPost('/api/activity/game/new', { type, difficulty, timeControl });
     gameType = d.type;
     gameId = d.id;
     linkSig = d.sig || '';
@@ -704,6 +762,7 @@ function applyGamePayload(d) {
   gameId = d.id || gameId;
   if (d.sig) linkSig = d.sig;
   gameData = d.game;
+  gameFetchedAt = Date.now();
   if (d.lastReaction?.at && d.lastReaction.at > lastReactionAt) {
     if (lastReactionAt > 0) showFloatingReaction(d.lastReaction.emoji);
     lastReactionAt = d.lastReaction.at;
@@ -714,30 +773,47 @@ function applyGamePayload(d) {
   renderUI();
 }
 
+function makeColorChip(cls, label) {
+  return el('span', { className: `color-chip ${cls}` },
+    el('span', { className: 'swatch' }),
+    document.createTextNode(label)
+  );
+}
+
+function getGameColorPair(type) {
+  if (type === 'chess') return { p1: ['c-white', 'White'], p2: ['c-black', 'Black'] };
+  if (type === 'connect4') return { p1: ['c-red', 'Red'], p2: ['c-yellow', 'Yellow'] };
+  if (type === 'checkers') return { p1: ['c-red', 'Red'], p2: ['c-black', 'Black'] };
+  if (type === 'othello') return { p1: ['c-black', 'Black'], p2: ['c-white', 'White'] };
+  return { p1: ['c-x', 'X'], p2: ['c-o', 'O'] };
+}
+
 function renderPlayerBars() {
   const g = gameData;
   if (!g) return;
+  const pair = getGameColorPair(gameType);
   if (gameType === 'chess') {
     const whiteTurn = g.turn === 'w';
     const topIsWhite = flipped;
+    const topCol = topIsWhite ? pair.p1 : pair.p2;
+    const botCol = topIsWhite ? pair.p2 : pair.p1;
     $('topName').textContent = topIsWhite ? g.whiteName : g.blackName;
     $('botName').textContent = topIsWhite ? g.blackName : g.whiteName;
     $('topBadge').textContent = (g.aiColor && ((topIsWhite && g.aiColor === 'w') || (!topIsWhite && g.aiColor === 'b'))) ? 'BOT' : 'OPP';
     $('botBadge').textContent = (me.name && $('botName').textContent === me.name) ? 'YOU' : 'PLAY';
-    $('topAvatar').replaceChildren(document.createTextNode($('topBadge').textContent === 'BOT' ? '🤖' : '♟️'));
+    $('topAvatar').replaceChildren(document.createTextNode($('topBadge').textContent === 'BOT' ? '🤖' : (topIsWhite ? '♔' : '♚')));
     if (me.avatar && $('botBadge').textContent === 'YOU') {
       $('botAvatar').replaceChildren(el('img', { src: me.avatar, alt: me.name }));
     } else {
-      $('botAvatar').replaceChildren(document.createTextNode('♙'));
+      $('botAvatar').replaceChildren(document.createTextNode(topIsWhite ? '♚' : '♔'));
     }
     const topActive = g.status === 'active' && (topIsWhite ? whiteTurn : !whiteTurn);
     const botActive = g.status === 'active' && (topIsWhite ? !whiteTurn : whiteTurn);
     $('topPlayerBar').classList.toggle('active-turn', topActive);
     $('botPlayerBar').classList.toggle('active-turn', botActive);
-    $('topSub').textContent = topActive ? 'Thinking...' : (topIsWhite ? 'White' : 'Black');
-    $('botSub').textContent = botActive ? 'Your turn' : (topIsWhite ? 'Black' : 'White');
-    $('topScore').textContent = `Move ${g.fullmove || 1}`;
-    $('botScore').textContent = g.inCheck ? 'CHECK!' : (g.aiLevel ? g.aiLevel.toUpperCase() : 'PvP');
+    $('topSub').replaceChildren(makeColorChip(topCol[0], topCol[1]), document.createTextNode(topActive ? (g.aiThinking ? ' · Thinking...' : ' · Turn') : ''));
+    $('botSub').replaceChildren(makeColorChip(botCol[0], botCol[1]), document.createTextNode(botActive ? (g.aiThinking ? ' · Thinking...' : (g.inCheck ? ' · CHECK!' : ' · Your turn')) : ' · You play ' + botCol[1]));
+    updateClockBadges();
   } else {
     $('topName').textContent = g.p2Name || 'Bot AI';
     $('botName').textContent = g.p1Name || 'You';
@@ -748,10 +824,52 @@ function renderPlayerBars() {
     else $('botAvatar').replaceChildren(document.createTextNode('🧑'));
     $('topPlayerBar').classList.toggle('active-turn', g.status === 'active' && g.turn === 2);
     $('botPlayerBar').classList.toggle('active-turn', g.status === 'active' && g.turn === 1);
-    $('topSub').textContent = g.turn === 2 && g.status === 'active' ? 'Thinking...' : (g.aiLevel || 'Player 2');
-    $('botSub').textContent = g.turn === 1 && g.status === 'active' ? 'Your turn' : 'Player 1';
+    $('topSub').replaceChildren(makeColorChip(pair.p2[0], pair.p2[1]), document.createTextNode(g.turn === 2 && g.status === 'active' ? (g.aiThinking ? ' · Thinking...' : ' · Turn') : ''));
+    $('botSub').replaceChildren(makeColorChip(pair.p1[0], pair.p1[1]), document.createTextNode(g.turn === 1 && g.status === 'active' ? ' · Your turn' : ' · You play ' + pair.p1[1]));
+    $('topScore').className = 'score-box';
+    $('botScore').className = 'score-box';
     $('topScore').textContent = g.type === 'othello' ? `○ ${g.scores?.p2 ?? g.counts?.w ?? 0}` : `Moves ${g.moveCount || 0}`;
     $('botScore').textContent = g.type === 'othello' ? `● ${g.scores?.p1 ?? g.counts?.b ?? 0}` : (g.aiLevel ? g.aiLevel.toUpperCase() : 'PvP');
+  }
+}
+
+function updateClockBadges() {
+  const g = gameData;
+  if (!g || gameType !== 'chess') return;
+  const elapsed = (g.status === 'active' && g.clockStarted && gameFetchedAt) ? Math.max(0, Date.now() - gameFetchedAt) : 0;
+  const idleElapsed = (g.status === 'active' && gameFetchedAt) ? Math.max(0, Date.now() - gameFetchedAt) : 0;
+  const hasClock = (g.timeControl?.baseSec || 0) > 0;
+  const topIsWhite = flipped;
+  const topColor = topIsWhite ? 'w' : 'b';
+  const botColor = topIsWhite ? 'b' : 'w';
+  const topActive = g.status === 'active' && g.turn === topColor;
+  const botActive = g.status === 'active' && g.turn === botColor;
+
+  if (hasClock && g.clocks) {
+    const wMs = Math.max(0, (g.clocks.w ?? 0) - (g.turn === 'w' ? elapsed : 0));
+    const bMs = Math.max(0, (g.clocks.b ?? 0) - (g.turn === 'b' ? elapsed : 0));
+    const topMs = topIsWhite ? wMs : bMs;
+    const botMs = topIsWhite ? bMs : wMs;
+    $('topScore').textContent = formatClockMs(topMs);
+    $('botScore').textContent = formatClockMs(botMs);
+    $('topScore').className = ['score-box', topActive ? 'clock-active' : '', topActive && topMs <= 30000 ? 'clock-low' : ''].filter(Boolean).join(' ');
+    $('botScore').className = ['score-box', botActive ? 'clock-active' : '', botActive && botMs <= 30000 ? 'clock-low' : ''].filter(Boolean).join(' ');
+  } else {
+    $('topScore').className = 'score-box';
+    $('botScore').className = 'score-box';
+    $('topScore').textContent = `Move ${g.fullmove || 1}`;
+    $('botScore').textContent = g.inCheck ? 'CHECK!' : (g.aiLevel ? g.aiLevel.toUpperCase() : 'PvP');
+  }
+  if (g.status === 'active' && typeof g.idleRemainingSec === 'number') {
+    const idleLeft = Math.max(0, Math.ceil(g.idleRemainingSec - idleElapsed / 1000));
+    if (idleLeft <= 60) {
+      $('statusWarn').textContent = `💤 Auto-resign in ${idleLeft}s if no move is made.`;
+      $('statusWarn').hidden = false;
+    } else {
+      const baseWarn = g.evolutionNotice || g.aiWarning || '';
+      $('statusWarn').textContent = baseWarn;
+      $('statusWarn').hidden = !baseWarn;
+    }
   }
 }
 
@@ -791,7 +909,7 @@ function renderChessBoard() {
 }
 
 function onChessPointerDown(e, sq, piece) {
-  if (!gameData || gameData.status !== 'active') return;
+  if (!gameData || gameData.status !== 'active' || gameData.aiThinking) return;
   const legal = gameData.legalMoves || [];
   const targets = selectedSq >= 0 ? legal.filter(m => m.from === selectedSq && m.to === sq) : [];
   if (targets.length) {
@@ -1013,10 +1131,21 @@ async function pollGame() {
   } catch {}
 }
 
+let pollTimer = null;
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  const ms = gameData?.aiThinking ? 450 : 1600;
+  pollTimer = setTimeout(async () => {
+    await pollGame();
+    schedulePoll();
+  }, ms);
+}
+
 (async () => {
   await initDiscordSdk();
   await loadOrCreateInitialGame();
-  setInterval(pollGame, 1600);
+  schedulePoll();
+  setInterval(updateClockBadges, 250);
 })();
 </script>
 </body>

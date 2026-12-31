@@ -1021,6 +1021,7 @@ function clientState(g) {
   const { history, aiTrace, ...rest } = g;
   const out = {
     ...rest,
+    aiThinking: Boolean(g.aiThinking),
     canUndo: Boolean(history?.length),
     moveCount: g.moveCount || 0,
   };
@@ -1066,10 +1067,84 @@ function saveGames(config, save) {
     .map(({ history, aiTrace, ...rest }) => rest);
   save();
 }
+const aiThinkingTimers = new Map();
+
+const PLAYER_COLORS = {
+  connect4: { p1: { emoji: '🔴', label: 'Red' }, p2: { emoji: '🟡', label: 'Yellow' } },
+  checkers: { p1: { emoji: '🔴', label: 'Red' }, p2: { emoji: '⚫', label: 'Black' } },
+  othello: { p1: { emoji: '⚫', label: 'Black' }, p2: { emoji: '⚪', label: 'White' } },
+  tictactoe: { p1: { emoji: '❌', label: 'X' }, p2: { emoji: '⭕', label: 'O' } },
+};
+
+function aiThinkDelayMs(level = 'medium', moveCount = 0) {
+  if (moveCount <= 1) return Math.round(800 + Math.random() * 550);
+  if (level === 'easy') return Math.round(850 + Math.random() * 750);
+  if (level === 'hard') return Math.round(1600 + Math.random() * 1400);
+  return Math.round(1150 + Math.random() * 1050);
+}
+
+function cancelAiMove(g) {
+  if (!g) return;
+  const t = aiThinkingTimers.get(g.id);
+  if (t) {
+    clearTimeout(t);
+    aiThinkingTimers.delete(g.id);
+  }
+  g.aiThinking = false;
+}
+
+function scheduleAiMove(g, { config, save, isDiscord = false, onComplete } = {}) {
+  if (!g || g.status !== 'active' || !g.aiSide || g.turn !== g.aiSide) return false;
+  cancelAiMove(g);
+  g.aiThinking = true;
+  const colors = PLAYER_COLORS[g.type] || PLAYER_COLORS.connect4;
+  const aiCol = g.aiSide === 1 ? colors.p1 : colors.p2;
+  const aiName = g.aiSide === 1 ? g.p1Name : g.p2Name;
+  g.commentary = `🤖 ${aiName} (${aiCol.label}) is thinking...`;
+  g.updatedAt = Date.now();
+  const delay = aiThinkDelayMs(g.aiLevel, g.moveCount || 0);
+  const timer = setTimeout(() => {
+    aiThinkingTimers.delete(g.id);
+    if (g.status !== 'active' || !g.aiThinking || g.turn !== g.aiSide) {
+      g.aiThinking = false;
+      return;
+    }
+    try {
+      g.aiThinking = false;
+      applyAiTurnIfNeeded(g, config);
+      if (g.status !== 'active') {
+        if (isDiscord && config && typeof save === 'function') {
+          recordStats(config, save, g);
+        } else if (g.aiSide && !g.aiRecorded && config && typeof save === 'function') {
+          g.aiRecorded = true;
+          const outcome = g.winner === 0 ? 'draw' : (g.winner === g.aiSide ? 'win' : 'loss');
+          const ev = aiMemory.recordOutcome(config, save, g.type, outcome, g.aiTrace || []);
+          if (ev.evolved && ev.notice) {
+            g.evolutionNotice = ev.notice;
+            g.commentary = `${g.commentary ? g.commentary + ' ' : ''}${ev.notice}`;
+          }
+        }
+      }
+      if (isDiscord && config && typeof save === 'function') saveGames(config, save);
+      if (typeof onComplete === 'function') Promise.resolve(onComplete(g)).catch(() => {});
+    } catch {
+      g.aiThinking = false;
+    }
+  }, delay);
+  if (typeof timer.unref === 'function') timer.unref();
+  aiThinkingTimers.set(g.id, timer);
+  return true;
+}
+
 function loadGames(config) {
+  for (const t of aiThinkingTimers.values()) clearTimeout(t);
+  aiThinkingTimers.clear();
   activeBoardGames.clear();
   for (const g of (config?.boardGames || [])) {
-    if (g?.id && g?.type) activeBoardGames.set(g.id, g);
+    if (g?.id && g?.type) {
+      g.aiThinking = false;
+      activeBoardGames.set(g.id, g);
+    }
   }
 }
 
@@ -1092,8 +1167,71 @@ const boardCommands = [
 ];
 const commandNames = new Set(['connect4', 'checkers', 'othello', 'tictactoe']);
 
+const IDLE_TIMEOUT_MS = 180_000;
+let linkResolver = null;
+
+function setLinkResolver(fn) {
+  linkResolver = typeof fn === 'function' ? fn : null;
+}
+
+function makeLaunchButton(g, label = 'Play on board') {
+  let url = '';
+  try { url = linkResolver ? linkResolver(g.type, g.id) : ''; } catch {}
+  if (url && /^https?:\/\//i.test(url)) {
+    return new ButtonBuilder().setLabel(label).setEmoji('🎮').setStyle(ButtonStyle.Link).setURL(url);
+  }
+  return new ButtonBuilder().setCustomId(`bg:launch:${g.id}`).setLabel(label).setEmoji('🎮').setStyle(ButtonStyle.Success);
+}
+
+function findActiveGameForUser(userId, excludeGameId = null) {
+  if (!userId || userId === 'ai' || userId === 'player' || userId === 'p1' || userId === 'p2') return null;
+  for (const g of activeBoardGames.values()) {
+    if (excludeGameId && g.id === excludeGameId) continue;
+    if (g.status !== 'active') continue;
+    if (g.p1Id === userId || g.p2Id === userId) return g;
+  }
+  return null;
+}
+
+function checkBoardIdle(g, now = Date.now()) {
+  if (g.status !== 'active') return false;
+  const ref = g.updatedAt || g.createdAt || now;
+  if (now - ref < IDLE_TIMEOUT_MS) return false;
+  const idleSide = g.turn;
+  const winnerSide = idleSide === 1 ? 2 : 1;
+  const idleName = idleSide === 1 ? g.p1Name : g.p2Name;
+  const winnerName = winnerSide === 1 ? g.p1Name : g.p2Name;
+  g.status = 'resigned';
+  g.winner = winnerSide;
+  g.resultText = `${winnerName} wins — ${idleName} was auto-resigned (180s inactive).`;
+  g.commentary = `💤 ${idleName} made no move for 180 seconds and was automatically resigned.`;
+  g.updatedAt = now;
+  return true;
+}
+
+function sweepGames({ config, save, onEnd } = {}) {
+  const now = Date.now();
+  const ended = [];
+  for (const g of activeBoardGames.values()) {
+    if (checkBoardIdle(g, now)) {
+      selectedSquare.delete(g.id);
+      if (config && typeof save === 'function') recordStats(config, save, g);
+      ended.push(g);
+    }
+  }
+  if (ended.length && config && typeof save === 'function') {
+    saveGames(config, save);
+    if (typeof onEnd === 'function') {
+      for (const g of ended) Promise.resolve(onEnd(g, 'idle_resign')).catch(() => {});
+    }
+  }
+  return ended;
+}
+
 function buildDiscordPayload(g) {
   const meta = GAME_META[g.type];
+  const colors = PLAYER_COLORS[g.type] || PLAYER_COLORS.connect4;
+  const turnCol = g.turn === 1 ? colors.p1 : colors.p2;
   const turnName = g.turn === 1 ? g.p1Name : g.p2Name;
   const sel = selectedSquare.get(g.id) ?? -1;
   const png = g.type === 'tictactoe' ? null : renderGamePng(g, sel);
@@ -1104,14 +1242,20 @@ function buildDiscordPayload(g) {
     const { b, w } = otCounts(g.board);
     extra = `\n⚫ Black: **${b}** · ⚪ White: **${w}**`;
   }
+  const colorRoster = `${colors.p1.emoji} **${colors.p1.label}:** ${g.p1Name}  ·  ${colors.p2.emoji} **${colors.p2.label}:** ${g.p2Name}`;
+  const idleAtSec = Math.floor(((g.updatedAt || g.createdAt || Date.now()) + IDLE_TIMEOUT_MS) / 1000);
+  const idleLine = g.status === 'active' ? `\n💤 Auto-resign if idle: <t:${idleAtSec}:R>` : '';
   const evoWarn = g.status === 'active' && g.aiSide && g.aiWarning ? `\n${g.aiWarning}` : '';
-  const desc = (g.status === 'active'
-    ? `Turn: **${turnName}**`
-    : `🏁 **${g.resultText}**`) + extra + (g.commentary ? `\n${g.commentary}` : '') + evoWarn;
+  const turnLine = g.status === 'active'
+    ? (g.aiThinking
+      ? `🤖 **${turnName} (${turnCol.label})** is thinking...`
+      : `${turnCol.emoji} Turn: **${turnName} (${turnCol.label})**`)
+    : `🏁 **${g.resultText}**`;
+  const desc = `${colorRoster}\n${turnLine}` + idleLine + extra + (g.commentary ? `\n${g.commentary}` : '') + evoWarn;
 
   const emb = new EmbedBuilder()
     .setColor(g.status === 'active' ? meta.color : 0x22c55e)
-    .setTitle(`${meta.label} · ${g.p1Name} vs ${g.p2Name}`)
+    .setTitle(`${meta.label} · ${g.p1Name} (${colors.p1.label}) vs ${g.p2Name} (${colors.p2.label})`)
     .setDescription(desc)
     .setFooter({ text: `Game ID: ${g.id}${g.aiSide ? ' · AI: ' + g.aiLevel : ' · PvP'}` });
   if (png) emb.setImage(`attachment://${g.type}-${g.id}.png`);
@@ -1124,8 +1268,10 @@ function buildDiscordPayload(g) {
         ...[0, 1, 2, 3].map(c => new ButtonBuilder().setCustomId(`bg:c4:${g.id}:${c}`).setLabel(String(c + 1)).setStyle(ButtonStyle.Primary).setDisabled(!open.has(c))),
       ));
       components.push(new ActionRowBuilder().addComponents(
-        ...[4, 5, 6].map(c => new ButtonBuilder().setCustomId(`bg:c4:${g.id}:${c}`).setLabel(String(c + 1)).setStyle(ButtonStyle.Primary).setDisabled(!open.has(c))),
-        new ButtonBuilder().setCustomId(`bg:launch:${g.id}`).setLabel('Play on board').setEmoji('🎮').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`bg:c4:${g.id}:4`).setLabel('5').setStyle(ButtonStyle.Primary).setDisabled(!open.has(4)),
+        new ButtonBuilder().setCustomId(`bg:c4:${g.id}:5`).setLabel('6').setStyle(ButtonStyle.Primary).setDisabled(!open.has(5)),
+        new ButtonBuilder().setCustomId(`bg:c4:${g.id}:6`).setLabel('7').setStyle(ButtonStyle.Primary).setDisabled(!open.has(6)),
+        makeLaunchButton(g),
         new ButtonBuilder().setCustomId(`bg:resign:${g.id}`).setLabel('Resign').setStyle(ButtonStyle.Danger),
       ));
     } else if (g.type === 'tictactoe') {
@@ -1143,7 +1289,7 @@ function buildDiscordPayload(g) {
         ));
       }
       components.push(new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`bg:launch:${g.id}`).setLabel('Play on board').setEmoji('🎮').setStyle(ButtonStyle.Success),
+        makeLaunchButton(g),
         new ButtonBuilder().setCustomId(`bg:resign:${g.id}`).setLabel('Resign').setStyle(ButtonStyle.Danger),
       ));
     } else if (g.type === 'checkers') {
@@ -1174,7 +1320,7 @@ function buildDiscordPayload(g) {
         ));
       }
       components.push(new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`bg:launch:${g.id}`).setLabel('Play on board').setEmoji('🎮').setStyle(ButtonStyle.Success),
+        makeLaunchButton(g),
         new ButtonBuilder().setCustomId(`bg:resign:${g.id}`).setLabel('Resign').setStyle(ButtonStyle.Danger),
       ));
     } else if (g.type === 'othello') {
@@ -1187,7 +1333,7 @@ function buildDiscordPayload(g) {
         ));
       }
       components.push(new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`bg:launch:${g.id}`).setLabel('Play on board').setEmoji('🎮').setStyle(ButtonStyle.Success),
+        makeLaunchButton(g),
         new ButtonBuilder().setCustomId(`bg:resign:${g.id}`).setLabel('Resign').setStyle(ButtonStyle.Danger),
       ));
     }
@@ -1209,7 +1355,7 @@ function buildDiscordPayload(g) {
       }
     }
     components.push(new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(`bg:launch:${g.id}`).setLabel('Play on board').setEmoji('🎮').setStyle(ButtonStyle.Success),
+      makeLaunchButton(g, 'Open board'),
       new ButtonBuilder().setCustomId(`bg:rematch:${g.id}`).setLabel('Rematch').setStyle(ButtonStyle.Primary),
     ));
   }
@@ -1233,7 +1379,24 @@ async function handleSlash(i, { config, save, trackCommand }) {
   if (opp && opp.id === i.user.id) {
     return i.editReply('Pick another member to challenge — or leave `opponent` empty to play the Bot AI!');
   }
+  sweepGames({ config, save });
+  const myActive = findActiveGameForUser(i.user.id);
+  if (myActive) {
+    return i.editReply({
+      content: `⛔ You already have an active **${GAME_META[myActive.type]?.label || myActive.type}** game (ID: \`${myActive.id}\`). Finish or resign it first — or wait 180s of inactivity for auto-resign.`,
+      allowedMentions: { parse: [] },
+    });
+  }
   const vsBot = !opp || opp.bot;
+  if (!vsBot) {
+    const oppActive = findActiveGameForUser(opp.id);
+    if (oppActive) {
+      return i.editReply({
+        content: `⛔ <@${opp.id}> is already playing an active **${GAME_META[oppActive.type]?.label || oppActive.type}** game (ID: \`${oppActive.id}\`).`,
+        allowedMentions: { parse: [] },
+      });
+    }
+  }
   const p1Name = i.member?.displayName || i.user.displayName || i.user.username;
   const p2Name = vsBot ? undefined : (opp.globalName || opp.displayName || opp.username);
   const g = createGame(type, {
@@ -1262,7 +1425,7 @@ async function handleSlash(i, { config, save, trackCommand }) {
   return msg;
 }
 
-async function handleComponent(i, { config, save }) {
+async function handleComponent(i, { config, save, onAiDone }) {
   const parts = String(i.customId || '').split(':');
   if (parts[0] !== 'bg' || parts.length < 3) return;
   const [, action, gameId, arg] = parts;
@@ -1271,6 +1434,15 @@ async function handleComponent(i, { config, save }) {
 
   if (action === 'rematch') {
     if (!isPlayer(g, i.user.id)) return i.reply({ content: 'Only the players can start a rematch.', flags: MessageFlags.Ephemeral });
+    sweepGames({ config, save });
+    const otherId = i.user.id === g.p1Id ? g.p2Id : g.p1Id;
+    if (findActiveGameForUser(i.user.id, g.id)) {
+      return i.reply({ content: '⛔ Finish or resign your other active game before starting a rematch!', flags: MessageFlags.Ephemeral });
+    }
+    if (otherId && otherId !== 'ai' && findActiveGameForUser(otherId, g.id)) {
+      return i.reply({ content: '⛔ Your opponent is already playing another active game!', flags: MessageFlags.Ephemeral });
+    }
+    cancelAiMove(g);
     const next = createGame(g.type, {
       p1Id: g.p2Id === 'ai' ? g.p1Id : g.p2Id,
       p1Name: g.p2Id === 'ai' ? g.p1Name : g.p2Name,
@@ -1281,6 +1453,7 @@ async function handleComponent(i, { config, save }) {
       channelId: g.channelId,
     });
     next.id = g.id;
+    next.messageId = g.messageId || null;
     if (next.aiSide) {
       next.aiWarning = aiMemory.getWarningLine(config, next.type, next.aiLevel);
       next.aiTrace = [];
@@ -1293,10 +1466,19 @@ async function handleComponent(i, { config, save }) {
     return i.update(buildDiscordPayload(next));
   }
 
+  if (g.status === 'active' && checkBoardIdle(g)) {
+    cancelAiMove(g);
+    selectedSquare.delete(g.id);
+    recordStats(config, save, g);
+    saveGames(config, save);
+    return i.update(buildDiscordPayload(g));
+  }
+
   if (g.status !== 'active') return i.reply({ content: 'Game is already over.', flags: MessageFlags.Ephemeral });
 
   if (action === 'resign') {
     if (!isPlayer(g, i.user.id)) return i.reply({ content: 'Only players can resign.', flags: MessageFlags.Ephemeral });
+    cancelAiMove(g);
     const loser = i.user.id === g.p1Id ? 1 : 2;
     g.status = 'resigned';
     g.winner = loser === 1 ? 2 : 1;
@@ -1308,8 +1490,14 @@ async function handleComponent(i, { config, save }) {
     return i.update(buildDiscordPayload(g));
   }
 
+  if (g.aiThinking) {
+    return i.reply({ content: '🤖 Hold on — Bot AI is still thinking!', flags: MessageFlags.Ephemeral });
+  }
+
   if (!isAllowedTurn(g, i.user.id)) {
-    return i.reply({ content: `It's **${g.turn === 1 ? g.p1Name : g.p2Name}**'s turn!`, flags: MessageFlags.Ephemeral });
+    const colors = PLAYER_COLORS[g.type] || PLAYER_COLORS.connect4;
+    const waitCol = g.turn === 1 ? colors.p1 : colors.p2;
+    return i.reply({ content: `It's **${g.turn === 1 ? g.p1Name : g.p2Name} (${waitCol.label})**'s turn!`, flags: MessageFlags.Ephemeral });
   }
 
   let res = { ok: true };
@@ -1328,7 +1516,14 @@ async function handleComponent(i, { config, save }) {
   }
   if (res.error) return i.reply({ content: res.error, flags: MessageFlags.Ephemeral });
 
-  applyAiTurnIfNeeded(g, config);
+  if (g.status === 'active' && g.aiSide && g.turn === g.aiSide) {
+    scheduleAiMove(g, {
+      config,
+      save,
+      isDiscord: true,
+      onComplete: (done) => (onAiDone ? onAiDone(done) : null),
+    });
+  }
   if (g.status !== 'active') recordStats(config, save, g);
   saveGames(config, save);
   return i.update(buildDiscordPayload(g));
@@ -1336,9 +1531,14 @@ async function handleComponent(i, { config, save }) {
 
 module.exports = {
   GAME_META,
+  IDLE_TIMEOUT_MS,
   boardCommands,
   commandNames,
   activeBoardGames,
+  setLinkResolver,
+  findActiveGameForUser,
+  checkBoardIdle,
+  sweepGames,
   createGame,
   c4Move,
   ckMove,
@@ -1346,6 +1546,10 @@ module.exports = {
   tttMove,
   undoGame,
   applyAiTurnIfNeeded,
+  PLAYER_COLORS,
+  aiThinkDelayMs,
+  cancelAiMove,
+  scheduleAiMove,
   clientState,
   renderGamePng,
   loadGames,

@@ -609,6 +609,33 @@ function generateChess960BackRank() {
   return { rank, kingFile: e[1], rookQ: e[0], rookK: e[2] };
 }
 
+const IDLE_TIMEOUT_MS = 180_000;
+const TIME_CONTROLS = {
+  '1+0': { key: '1+0', label: '1+0 Bullet', baseSec: 60, incSec: 0 },
+  '3+0': { key: '3+0', label: '3+0 Blitz', baseSec: 180, incSec: 0 },
+  '3+2': { key: '3+2', label: '3+2 Blitz', baseSec: 180, incSec: 2 },
+  '5+0': { key: '5+0', label: '5+0 Blitz', baseSec: 300, incSec: 0 },
+  '5+3': { key: '5+3', label: '5+3 Blitz', baseSec: 300, incSec: 3 },
+  '10+0': { key: '10+0', label: '10+0 Rapid', baseSec: 600, incSec: 0 },
+  '15+10': { key: '15+10', label: '15+10 Rapid', baseSec: 900, incSec: 10 },
+  none: { key: 'none', label: 'Unlimited (180s idle)', baseSec: 0, incSec: 0 },
+};
+
+function resolveTimeControl(key) {
+  return TIME_CONTROLS[key] || TIME_CONTROLS['10+0'];
+}
+
+function formatClockMs(ms) {
+  const totalSec = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 class ChessGame {
   constructor(data) {
     if (data) {
@@ -642,6 +669,15 @@ class ChessGame {
       this.commentary = data.commentary || '';
       this.createdAt = data.createdAt || Date.now();
       this.updatedAt = data.updatedAt || Date.now();
+      const tc = resolveTimeControl(data.timeControlKey || data.timeControl?.key || 'none');
+      this.timeControlKey = tc.key;
+      this.timeControl = { ...tc };
+      this.clocks = data.clocks && typeof data.clocks.w === 'number' && typeof data.clocks.b === 'number'
+        ? { w: Math.max(0, data.clocks.w), b: Math.max(0, data.clocks.b) }
+        : { w: tc.baseSec * 1000, b: tc.baseSec * 1000 };
+      this.clockStarted = Boolean(data.clockStarted);
+      this.turnStartedAt = typeof data.turnStartedAt === 'number' ? data.turnStartedAt : this.updatedAt;
+      this.lastActivityAt = typeof data.lastActivityAt === 'number' ? data.lastActivityAt : this.updatedAt;
       return;
     }
     this.reset('standard');
@@ -686,9 +722,102 @@ class ChessGame {
     this.commentary = this.mode === 'chess960'
       ? 'Chess960 randomized back rank! Both players share the same chaotic setup.'
       : 'Game on! White to make the opening move.';
-    this.createdAt = Date.now();
-    this.updatedAt = Date.now();
+    const now = Date.now();
+    this.createdAt = now;
+    this.updatedAt = now;
+    const tc = resolveTimeControl(this.timeControlKey || '10+0');
+    this.timeControlKey = tc.key;
+    this.timeControl = { ...tc };
+    this.clocks = { w: tc.baseSec * 1000, b: tc.baseSec * 1000 };
+    this.clockStarted = false;
+    this.turnStartedAt = now;
+    this.lastActivityAt = now;
     this.recordPosition();
+  }
+
+  setTimeControl(key = '10+0') {
+    const tc = resolveTimeControl(key);
+    const now = Date.now();
+    this.timeControlKey = tc.key;
+    this.timeControl = { ...tc };
+    this.clocks = { w: tc.baseSec * 1000, b: tc.baseSec * 1000 };
+    this.clockStarted = false;
+    this.turnStartedAt = now;
+    this.lastActivityAt = now;
+  }
+
+  touchActivity(now = Date.now()) {
+    this.lastActivityAt = now;
+    this.updatedAt = now;
+  }
+
+  getRemainingClocks(now = Date.now()) {
+    const baseMs = (this.timeControl?.baseSec || 0) * 1000;
+    const w = this.clocks?.w ?? baseMs;
+    const b = this.clocks?.b ?? baseMs;
+    if (this.status !== 'active' || !baseMs || !this.clockStarted) {
+      return { w: Math.max(0, w), b: Math.max(0, b) };
+    }
+    const elapsed = Math.max(0, now - (this.turnStartedAt || now));
+    return {
+      w: Math.max(0, this.turn === 'w' ? w - elapsed : w),
+      b: Math.max(0, this.turn === 'b' ? b - elapsed : b),
+    };
+  }
+
+  getIdleRemainingMs(now = Date.now()) {
+    if (this.status !== 'active') return 0;
+    const ref = this.lastActivityAt || this.updatedAt || now;
+    return Math.max(0, IDLE_TIMEOUT_MS - Math.max(0, now - ref));
+  }
+
+  hasSufficientMaterial(color) {
+    const own = this.board.filter(p => p && (color === 'w' ? isWhitePiece(p) : !isWhitePiece(p)));
+    const others = own.filter(p => p.toLowerCase() !== 'k');
+    if (!others.length) return false;
+    if (others.some(p => /^[qrpQRP]$/.test(p))) return true;
+    if (others.length === 1 && /^[nbNB]$/.test(others[0])) return false;
+    return true;
+  }
+
+  checkTimers(now = Date.now()) {
+    if (this.status !== 'active') return null;
+    if ((this.timeControl?.baseSec || 0) > 0 && this.clockStarted) {
+      const rem = this.getRemainingClocks(now);
+      if (rem[this.turn] <= 0) {
+        const loserColor = this.turn;
+        const winnerColor = loserColor === 'w' ? 'b' : 'w';
+        const loserName = loserColor === 'w' ? this.whiteName : this.blackName;
+        const winnerName = winnerColor === 'w' ? this.whiteName : this.blackName;
+        this.clocks = rem;
+        if (!this.hasSufficientMaterial(winnerColor)) {
+          this.status = 'draw';
+          this.winner = 'draw';
+          this.resultText = `Draw — ${loserName} ran out of time vs insufficient material.`;
+          this.commentary = `Flag fell for ${loserName}, but ${winnerName} doesn’t have enough material to mate.`;
+        } else {
+          this.status = 'timeout';
+          this.winner = winnerColor;
+          this.resultText = `${winnerName} wins on time! (${loserName} flagged.)`;
+          this.commentary = `⏰ Time’s up! ${loserName} ran out of time.`;
+        }
+        this.updatedAt = now;
+        return 'timeout';
+      }
+    }
+    if (this.getIdleRemainingMs(now) <= 0) {
+      const idleColor = this.turn;
+      const winnerColor = idleColor === 'w' ? 'b' : 'w';
+      const idleName = idleColor === 'w' ? this.whiteName : this.blackName;
+      const winnerName = winnerColor === 'w' ? this.whiteName : this.blackName;
+      this.status = 'resigned';
+      this.winner = winnerColor;
+      this.resultText = `${winnerName} wins — ${idleName} was auto-resigned (180s inactive).`;
+      this.commentary = `💤 ${idleName} made no move for 180 seconds and was automatically resigned.`;
+      this.updatedAt = now;
+      return 'idle_resign';
+    }
+    return null;
   }
 
   toJSON() {
@@ -723,6 +852,12 @@ class ChessGame {
       commentary: this.commentary,
       createdAt: this.createdAt,
       updatedAt: this.updatedAt,
+      timeControlKey: this.timeControlKey || '10+0',
+      timeControl: this.timeControl || TIME_CONTROLS['10+0'],
+      clocks: this.clocks || { w: 600_000, b: 600_000 },
+      clockStarted: Boolean(this.clockStarted),
+      turnStartedAt: this.turnStartedAt || this.updatedAt,
+      lastActivityAt: this.lastActivityAt || this.updatedAt,
     };
   }
 
@@ -1131,14 +1266,19 @@ class ChessGame {
     return `${who} plays ${san}.`;
   }
 
-  move(input) {
+  move(input, now = Date.now()) {
     if (this.status !== 'active') return { error: 'This game is already finished.' };
+    const expired = this.checkTimers(now);
+    if (expired) return { error: this.resultText, expired };
+
     const m = (typeof input === 'object' && input && typeof input.from === 'number') ? input : this.parseMove(input);
     if (!m) return { error: `Illegal move "${String(input)}". Check legal moves or pick a piece below.` };
 
     const legal = this.legalMoves();
     const match = legal.find(o => o.from === m.from && o.to === m.to && (o.promo || '') === (m.promo || ''));
     if (!match) return { error: 'That move is not legal right now.' };
+
+    const moverColor = this.turn;
 
     // Save snapshot for Undo
     this.snapshots.push({
@@ -1150,8 +1290,20 @@ class ChessGame {
       fullmove: this.fullmove,
       posCounts: { ...this.posCounts },
       commentary: this.commentary,
+      clocks: this.clocks ? { ...this.clocks } : null,
+      clockStarted: Boolean(this.clockStarted),
     });
     if (this.snapshots.length > 60) this.snapshots.shift();
+
+    // Update chess clock (subtract elapsed time on mover's clock + add increment)
+    if ((this.timeControl?.baseSec || 0) > 0) {
+      if (this.clockStarted) {
+        const elapsed = Math.max(0, now - (this.turnStartedAt || now));
+        this.clocks[moverColor] = Math.max(0, (this.clocks[moverColor] ?? 0) - elapsed);
+      }
+      this.clocks[moverColor] += (this.timeControl.incSec || 0) * 1000;
+      this.clockStarted = true;
+    }
 
     const san = this.formatSan(match, legal);
     this.applyRaw(match);
@@ -1164,7 +1316,9 @@ class ChessGame {
     });
     this.drawOfferBy = null;
     this.recordPosition();
-    this.updatedAt = Date.now();
+    this.turnStartedAt = now;
+    this.lastActivityAt = now;
+    this.updatedAt = now;
 
     // Determine terminal state
     const replies = this.legalMoves();
@@ -1211,6 +1365,8 @@ class ChessGame {
       this.fullmove = snap.fullmove;
       this.posCounts = snap.posCounts;
       this.commentary = snap.commentary;
+      if (snap.clocks) this.clocks = { ...snap.clocks };
+      if (typeof snap.clockStarted === 'boolean') this.clockStarted = snap.clockStarted;
       this.history.pop();
       this.status = 'active';
       this.winner = null;
@@ -1218,7 +1374,10 @@ class ChessGame {
       this.drawOfferBy = null;
       undone++;
     }
-    this.updatedAt = Date.now();
+    const now = Date.now();
+    this.turnStartedAt = now;
+    this.lastActivityAt = now;
+    this.updatedAt = now;
     return undone;
   }
 
@@ -1261,8 +1420,9 @@ class ChessGame {
     return `${headers.join('\n')}\n\n${moves.join(' ')} ${result}`.trim();
   }
 
-  clientState() {
+  clientState(now = Date.now()) {
     const legal = this.status === 'active' ? this.legalMoves() : [];
+    const clocks = this.getRemainingClocks(now);
     return {
       ...this.toJSON(),
       snapshots: undefined,
@@ -1273,6 +1433,11 @@ class ChessGame {
       checkSquare: this.isInCheck() ? this.kingSquare(this.turn) : -1,
       opening: this.detectOpening(),
       material: this.capturedAndMaterial(),
+      clocks,
+      aiThinking: Boolean(this.aiThinking),
+      serverNow: now,
+      idleTimeoutSec: Math.round(IDLE_TIMEOUT_MS / 1000),
+      idleRemainingSec: Math.ceil(this.getIdleRemainingMs(now) / 1000),
       legalMoves: legal.map(m => ({
         from: m.from,
         to: m.to,
@@ -1465,10 +1630,67 @@ const chessCommand = new SlashCommandBuilder()
   .addStringOption(o => o.setName('mode').setDescription('Game mode').addChoices(
     { name: 'Standard Chess', value: 'standard' },
     { name: 'Chess960 (Fischer Random)', value: 'chess960' },
+  ))
+  .addStringOption(o => o.setName('time').setDescription('Chess clock (plus 180s idle auto-resign)').addChoices(
+    { name: '1+0 Bullet', value: '1+0' },
+    { name: '3+0 Blitz', value: '3+0' },
+    { name: '3+2 Blitz', value: '3+2' },
+    { name: '5+0 Blitz', value: '5+0' },
+    { name: '5+3 Blitz', value: '5+3' },
+    { name: '10+0 Rapid (default)', value: '10+0' },
+    { name: '15+10 Rapid', value: '15+10' },
+    { name: 'Unlimited (180s idle only)', value: 'none' },
   ));
 
 const activeGames = new Map(); // gameId -> ChessGame
 const selectedPieceByGame = new Map(); // gameId -> sq index
+let linkResolver = null; // (type, gameId) => public HTTPS URL | ''
+
+function setLinkResolver(fn) {
+  linkResolver = typeof fn === 'function' ? fn : null;
+}
+
+function getPlayLink(gameId) {
+  try {
+    const url = linkResolver ? linkResolver('chess', gameId) : '';
+    return url && /^https?:\/\//i.test(url) ? url : '';
+  } catch {
+    return '';
+  }
+}
+
+function findActiveGameForUser(userId, excludeGameId = null) {
+  if (!userId || userId === 'ai' || userId === 'player') return null;
+  for (const g of activeGames.values()) {
+    if (excludeGameId && g.id === excludeGameId) continue;
+    if (g.status !== 'active') continue;
+    if (g.whiteId === userId || g.blackId === userId) return g;
+  }
+  return null;
+}
+
+function sweepGames({ config, save, onEnd } = {}) {
+  const now = Date.now();
+  const ended = [];
+  for (const g of activeGames.values()) {
+    if (g.status !== 'active') continue;
+    const reason = g.checkTimers(now);
+    if (reason) {
+      selectedPieceByGame.delete(g.id);
+      if (config && typeof save === 'function') recordChessResult(config, save, g);
+      ended.push({ game: g, reason });
+    }
+  }
+  if (ended.length && config && typeof save === 'function') {
+    saveGames(config, save);
+    if (typeof onEnd === 'function') {
+      for (const item of ended) {
+        Promise.resolve(onEnd(item.game, item.reason)).catch(() => {});
+      }
+    }
+  }
+  return ended;
+}
 
 function saveGames(config, save) {
   if (!config || typeof save !== 'function') return;
@@ -1480,11 +1702,80 @@ function saveGames(config, save) {
   save();
 }
 
+const aiThinkingTimers = new Map(); // gameId -> timeoutId
+
+function aiThinkDelayMs(level = 'medium', plyCount = 0) {
+  if (plyCount === 0) return Math.round(950 + Math.random() * 550);
+  if (level === 'easy') return Math.round(900 + Math.random() * 800);
+  if (level === 'hard') return Math.round(1900 + Math.random() * 1600);
+  return Math.round(1300 + Math.random() * 1200);
+}
+
+function cancelAiMove(game) {
+  if (!game) return;
+  const t = aiThinkingTimers.get(game.id);
+  if (t) {
+    clearTimeout(t);
+    aiThinkingTimers.delete(game.id);
+  }
+  game.aiThinking = false;
+}
+
+function scheduleAiMove(game, { config, save, isDiscord = false, onComplete } = {}) {
+  if (!game || game.status !== 'active' || !game.aiColor || game.turn !== game.aiColor) return false;
+  cancelAiMove(game);
+  game.aiThinking = true;
+  const aiColorLabel = game.aiColor === 'w' ? 'White' : 'Black';
+  const aiName = game.aiColor === 'w' ? game.whiteName : game.blackName;
+  game.commentary = `🤖 ${aiName} (${aiColorLabel}) is thinking...`;
+  game.lastActivityAt = Date.now();
+  const delay = aiThinkDelayMs(game.aiLevel, game.history.length);
+  const timer = setTimeout(() => {
+    aiThinkingTimers.delete(game.id);
+    if (game.status !== 'active' || !game.aiThinking || game.turn !== game.aiColor) {
+      game.aiThinking = false;
+      return;
+    }
+    try {
+      const aiMove = pickAiMove(game, game.aiLevel, config);
+      game.aiThinking = false;
+      if (aiMove) game.move(aiMove);
+      if (game.status !== 'active') {
+        if (isDiscord && config && typeof save === 'function') {
+          recordChessResult(config, save, game);
+        } else if (game.aiColor && !game.aiRecorded && config && typeof save === 'function') {
+          game.aiRecorded = true;
+          const outcome = game.winner === 'draw' || !game.winner ? 'draw' : (game.winner === game.aiColor ? 'win' : 'loss');
+          const ev = aiMemory.recordOutcome(config, save, 'chess', outcome, game.aiTrace || []);
+          if (ev.evolved && ev.notice) {
+            game.evolutionNotice = ev.notice;
+            game.commentary = `${game.commentary ? game.commentary + ' ' : ''}${ev.notice}`;
+          }
+        }
+      }
+      if (isDiscord && config && typeof save === 'function') {
+        saveGames(config, save);
+      }
+      if (typeof onComplete === 'function') {
+        Promise.resolve(onComplete(game)).catch(() => {});
+      }
+    } catch {
+      game.aiThinking = false;
+    }
+  }, delay);
+  if (typeof timer.unref === 'function') timer.unref();
+  aiThinkingTimers.set(game.id, timer);
+  return true;
+}
+
 function loadGames(config) {
+  for (const t of aiThinkingTimers.values()) clearTimeout(t);
+  aiThinkingTimers.clear();
   activeGames.clear();
   for (const raw of (config?.chessGames || [])) {
     try {
       const g = new ChessGame(raw);
+      g.aiThinking = false;
       activeGames.set(g.id, g);
     } catch {}
   }
@@ -1532,13 +1823,17 @@ function buildDiscordPayload(game, options = {}) {
   const file = new AttachmentBuilder(png, { name: `chess-${game.id}.png` });
 
   const mat = game.capturedAndMaterial();
+  const turnColorLabel = game.turn === 'w' ? 'White' : 'Black';
   const turnName = game.turn === 'w' ? game.whiteName : game.blackName;
   const turnDot = game.turn === 'w' ? '⬜' : '⬛';
   const lastMove = game.history[game.history.length - 1];
   const opening = game.detectOpening();
 
+  const colorRoster = `⬜ **White:** ${game.whiteName}  ·  ⬛ **Black:** ${game.blackName}`;
   const statusLine = game.status === 'active'
-    ? `${turnDot} **${turnName}** to move${game.isInCheck() ? ' — **CHECK!**' : ''}`
+    ? (game.aiThinking
+      ? `🤖 **${turnName} (${turnColorLabel})** is thinking...`
+      : `${turnDot} **${turnName} (${turnColorLabel})** to move${game.isInCheck() ? ' — **CHECK!**' : ''}`)
     : `🏁 **${game.resultText}**`;
 
   const recentMoves = [];
@@ -1549,11 +1844,22 @@ function buildDiscordPayload(game, options = {}) {
     recentMoves.push(`${n}. ${game.history[i].san}${game.history[i + 1] ? ' ' + game.history[i + 1].san : ''}`);
   }
 
+  const now = Date.now();
+  const clocks = game.getRemainingClocks(now);
+  const idleAtSec = Math.floor(((game.lastActivityAt || game.updatedAt || now) + IDLE_TIMEOUT_MS) / 1000);
+  const hasClock = (game.timeControl?.baseSec || 0) > 0;
+  const clockLine = hasClock
+    ? `⏱️ **${game.timeControl.label}** · ⬜ \`${formatClockMs(clocks.w)}\`  |  ⬛ \`${formatClockMs(clocks.b)}\``
+    : `⏱️ **Unlimited**`;
+  const idleLine = game.status === 'active'
+    ? `\n💤 Auto-resign if idle: <t:${idleAtSec}:R>`
+    : '';
+
   const evoWarn = game.aiColor && game.aiWarning ? `\n${game.aiWarning}` : '';
   const emb = new EmbedBuilder()
     .setColor(game.status !== 'active' ? 0x22c55e : game.isInCheck() ? 0xef4444 : 0x5865f2)
-    .setTitle(`${game.mode === 'chess960' ? 'Chess960' : 'Chess'} · ${game.whiteName} vs ${game.blackName}`)
-    .setDescription(`${statusLine}\n${game.commentary || ''}${game.status === 'active' ? evoWarn : ''}`)
+    .setTitle(`${game.mode === 'chess960' ? 'Chess960' : 'Chess'} · ${game.whiteName} (W) vs ${game.blackName} (B)`)
+    .setDescription(`${colorRoster}\n${statusLine}\n${clockLine}${idleLine}\n${game.commentary || ''}${game.status === 'active' ? evoWarn : ''}`)
     .addFields(
       {
         name: 'Captures',
@@ -1587,17 +1893,17 @@ function buildDiscordPayload(game, options = {}) {
         default: from === selectedSq,
       };
     });
-    if (pieceOptions.length) {
+    if (pieceOptions.length && !game.aiThinking) {
       components.push(new ActionRowBuilder().addComponents(
         new StringSelectMenuBuilder()
           .setCustomId(`chess:piece:${game.id}`)
-          .setPlaceholder(selectedSq >= 0 ? `Selected: ${sqName(selectedSq)} — change piece` : '1️⃣ Pick a piece to move...')
+          .setPlaceholder(selectedSq >= 0 ? `Selected: ${sqName(selectedSq)} — change piece` : `1️⃣ ${turnDot} ${turnColorLabel}: Pick a piece to move...`)
           .addOptions(pieceOptions),
       ));
     }
 
     // Select 2: pick destination if piece selected
-    if (selectedSq >= 0 && byFrom.has(selectedSq)) {
+    if (selectedSq >= 0 && byFrom.has(selectedSq) && !game.aiThinking) {
       const destMoves = byFrom.get(selectedSq).slice(0, 25);
       components.push(new ActionRowBuilder().addComponents(
         new StringSelectMenuBuilder()
@@ -1616,22 +1922,33 @@ function buildDiscordPayload(game, options = {}) {
 
     // Action row 1: Type Move, Hint, Flip, Theme, PGN
     components.push(new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(`chess:type:${game.id}`).setLabel('Type Move').setStyle(ButtonStyle.Primary),
-      new ButtonBuilder().setCustomId(`chess:hint:${game.id}`).setLabel('Hint').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`chess:type:${game.id}`).setLabel(game.aiThinking ? 'AI Thinking...' : 'Type Move').setStyle(ButtonStyle.Primary).setDisabled(Boolean(game.aiThinking)),
+      new ButtonBuilder().setCustomId(`chess:hint:${game.id}`).setLabel('Hint').setStyle(ButtonStyle.Secondary).setDisabled(Boolean(game.aiThinking)),
       new ButtonBuilder().setCustomId(`chess:flip:${game.id}`).setLabel('Flip').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`chess:theme:${game.id}`).setLabel('Theme').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`chess:pgn:${game.id}`).setLabel('PGN').setStyle(ButtonStyle.Secondary),
     ));
 
-    // Action row 2: Play on board, Undo (AI only), Draw, Resign
+    // Action row 2: Play on board (direct link works on iOS/Android/Desktop without OS errors!), Undo (AI only), Draw, Resign
+    const playLink = getPlayLink(game.id);
     const row2 = new ActionRowBuilder();
-    row2.addComponents(
-      new ButtonBuilder()
-        .setCustomId(`chess:launch:${game.id}`)
-        .setLabel('Play on board')
-        .setEmoji('♟️')
-        .setStyle(ButtonStyle.Success),
-    );
+    if (playLink) {
+      row2.addComponents(
+        new ButtonBuilder()
+          .setLabel('Play on board')
+          .setEmoji('♟️')
+          .setStyle(ButtonStyle.Link)
+          .setURL(playLink),
+      );
+    } else {
+      row2.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`chess:launch:${game.id}`)
+          .setLabel('Play on board')
+          .setEmoji('♟️')
+          .setStyle(ButtonStyle.Success),
+      );
+    }
     if (game.aiColor && game.history.length >= 2) {
       row2.addComponents(new ButtonBuilder().setCustomId(`chess:undo:${game.id}`).setLabel('Undo').setStyle(ButtonStyle.Secondary));
     }
@@ -1645,8 +1962,11 @@ function buildDiscordPayload(game, options = {}) {
     row2.addComponents(new ButtonBuilder().setCustomId(`chess:resign:${game.id}`).setLabel('Resign').setStyle(ButtonStyle.Danger));
     components.push(row2);
   } else {
+    const playLink = getPlayLink(game.id);
     components.push(new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(`chess:launch:${game.id}`).setLabel('Play on board').setEmoji('♟️').setStyle(ButtonStyle.Success),
+      playLink
+        ? new ButtonBuilder().setLabel('Open board').setEmoji('♟️').setStyle(ButtonStyle.Link).setURL(playLink)
+        : new ButtonBuilder().setCustomId(`chess:launch:${game.id}`).setLabel('Play on board').setEmoji('♟️').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId(`chess:rematch:${game.id}`).setLabel('Rematch (Swap Colors)').setStyle(ButtonStyle.Primary),
       new ButtonBuilder().setCustomId(`chess:flip:${game.id}`).setLabel('Flip').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`chess:theme:${game.id}`).setLabel('Theme').setStyle(ButtonStyle.Secondary),
@@ -1670,7 +1990,7 @@ function isParticipant(game, userId) {
   return userId === game.whiteId || userId === game.blackId;
 }
 
-async function handleSlash(i, { config, save, trackCommand }) {
+async function handleSlash(i, { config, save, trackCommand, onAiDone }) {
   await i.deferReply();
   if (trackCommand) trackCommand('chess');
 
@@ -1679,15 +1999,41 @@ async function handleSlash(i, { config, save, trackCommand }) {
   const colorOpt = i.options.getString('color') || 'w';
   const theme = i.options.getString('theme') || 'slate';
   const mode = i.options.getString('mode') || 'standard';
+  const timeKey = i.options.getString('time') || '10+0';
 
   if (opponent && opponent.id === i.user.id) {
     return i.editReply('Pick another member to challenge — or leave `opponent` empty to play the Bot AI!');
   }
+
+  // Sweep timed-out / 180s-inactive games before checking active locks
+  sweepGames({ config, save });
+
+  const myActive = findActiveGameForUser(i.user.id);
+  if (myActive) {
+    const oppLabel = myActive.whiteId === i.user.id ? myActive.blackName : myActive.whiteName;
+    const idleSec = Math.ceil(myActive.getIdleRemainingMs() / 1000);
+    return i.editReply({
+      content: `⛔ You already have an active chess match vs **${oppLabel}** (ID: \`${myActive.id}\`). Finish or resign it first — or wait ${idleSec}s of inactivity for auto-resign.`,
+      allowedMentions: { parse: [] },
+    });
+  }
+
   const vsBot = !opponent || opponent.bot;
+  if (!vsBot) {
+    const oppActive = findActiveGameForUser(opponent.id);
+    if (oppActive) {
+      return i.editReply({
+        content: `⛔ <@${opponent.id}> is already playing an active chess match (ID: \`${oppActive.id}\`). Wait until their match finishes or they resign!`,
+        allowedMentions: { parse: [] },
+      });
+    }
+  }
+
   const userPlaysWhite = colorOpt === 'random' ? Math.random() < 0.5 : colorOpt === 'w';
 
   const g = new ChessGame();
   g.reset(mode);
+  g.setTimeControl(timeKey);
   g.theme = THEMES[theme] ? theme : 'slate';
   g.guildId = i.guildId;
   g.channelId = i.channelId;
@@ -1712,23 +2058,26 @@ async function handleSlash(i, { config, save, trackCommand }) {
     g.flip = false;
   }
 
-  // If Bot AI plays White, make its opening move immediately
   if (g.aiColor) {
     g.aiWarning = aiMemory.getWarningLine(config, 'chess', g.aiLevel);
     g.aiTrace = [];
     g.aiRecorded = false;
     g.evolutionNotice = '';
   }
-  if (g.aiColor === 'w') {
-    const aiMove = pickAiMove(g, g.aiLevel, config);
-    if (aiMove) g.move(aiMove);
-  }
 
   activeGames.set(g.id, g);
-  // Keep map tidy
   if (activeGames.size > 30) {
     const oldest = [...activeGames.values()].sort((a, b) => a.updatedAt - b.updatedAt)[0];
     if (oldest) activeGames.delete(oldest.id);
+  }
+
+  if (g.aiColor === 'w') {
+    scheduleAiMove(g, {
+      config,
+      save,
+      isDiscord: true,
+      onComplete: (done) => (onAiDone ? onAiDone(done) : null),
+    });
   }
   saveGames(config, save);
 
@@ -1737,17 +2086,35 @@ async function handleSlash(i, { config, save, trackCommand }) {
   saveGames(config, save);
 }
 
-async function applyMoveAndReply(interaction, game, moveObjOrText, { config, save, isModal = false }) {
+async function applyMoveAndReply(interaction, game, moveObjOrText, { config, save, isModal = false, onAiDone }) {
+  if (game.aiThinking) {
+    return interaction.reply({ content: '🤖 Hold on — Bot AI is still thinking!', flags: MessageFlags.Ephemeral });
+  }
   const res = game.move(moveObjOrText);
   if (res.error) {
+    if (res.expired) {
+      cancelAiMove(game);
+      recordChessResult(config, save, game);
+      saveGames(config, save);
+      const payload = buildDiscordPayload(game);
+      if (isModal && interaction.message) {
+        await interaction.deferUpdate();
+        return interaction.editReply(payload);
+      }
+      return interaction.update(payload);
+    }
     return interaction.reply({ content: res.error, flags: MessageFlags.Ephemeral });
   }
   selectedPieceByGame.delete(game.id);
 
-  // Bot AI auto-reply
+  // Schedule realistic delayed Bot AI reply instead of instant move
   if (game.status === 'active' && game.aiColor && game.turn === game.aiColor) {
-    const aiMove = pickAiMove(game, game.aiLevel, config);
-    if (aiMove) game.move(aiMove);
+    scheduleAiMove(game, {
+      config,
+      save,
+      isDiscord: true,
+      onComplete: (done) => (onAiDone ? onAiDone(done) : null),
+    });
   }
 
   if (game.status !== 'active') recordChessResult(config, save, game);
@@ -1761,7 +2128,7 @@ async function applyMoveAndReply(interaction, game, moveObjOrText, { config, sav
   return interaction.update(payload);
 }
 
-async function handleComponent(i, { config, save }) {
+async function handleComponent(i, { config, save, onAiDone }) {
   const parts = String(i.customId || '').split(':');
   if (parts[0] !== 'chess' || parts.length < 3) return;
   const [, action, gameId] = parts;
@@ -1798,11 +2165,23 @@ async function handleComponent(i, { config, save }) {
     if (!isParticipant(game, i.user.id)) {
       return i.reply({ content: 'Only the players in this match can start a rematch.', flags: MessageFlags.Ephemeral });
     }
+    sweepGames({ config, save });
+    const otherId = i.user.id === game.whiteId ? game.blackId : game.whiteId;
+    const myActive = findActiveGameForUser(i.user.id, game.id);
+    if (myActive) {
+      return i.reply({ content: `⛔ Finish or resign your active chess match (\`${myActive.id}\`) before starting a rematch!`, flags: MessageFlags.Ephemeral });
+    }
+    const oppActive = otherId && otherId !== 'ai' ? findActiveGameForUser(otherId, game.id) : null;
+    if (oppActive) {
+      return i.reply({ content: `⛔ Your opponent is already playing another active chess match (\`${oppActive.id}\`).`, flags: MessageFlags.Ephemeral });
+    }
     const oldWhiteId = game.whiteId;
     const oldWhiteName = game.whiteName;
     const oldBlackId = game.blackId;
     const oldBlackName = game.blackName;
+    const oldTimeKey = game.timeControlKey || '10+0';
     game.reset(game.mode);
+    game.setTimeControl(oldTimeKey);
     game.whiteId = oldBlackId;
     game.whiteName = oldBlackName;
     game.blackId = oldWhiteId;
@@ -1816,12 +2195,29 @@ async function handleComponent(i, { config, save }) {
     }
     game.flip = game.aiColor === 'w';
     selectedPieceByGame.delete(game.id);
+    cancelAiMove(game);
     if (game.aiColor === 'w') {
-      const aiMove = pickAiMove(game, game.aiLevel, config);
-      if (aiMove) game.move(aiMove);
+      scheduleAiMove(game, {
+        config,
+        save,
+        isDiscord: true,
+        onComplete: (done) => (onAiDone ? onAiDone(done) : null),
+      });
     }
     saveGames(config, save);
     return i.update(buildDiscordPayload(game));
+  }
+
+  // Enforce timer / 180s inactivity check before accepting actions
+  if (game.status === 'active') {
+    const expired = game.checkTimers();
+    if (expired) {
+      cancelAiMove(game);
+      selectedPieceByGame.delete(game.id);
+      recordChessResult(config, save, game);
+      saveGames(config, save);
+      return i.update(buildDiscordPayload(game));
+    }
   }
 
   if (game.status !== 'active') {
@@ -1832,6 +2228,7 @@ async function handleComponent(i, { config, save }) {
     if (!isParticipant(game, i.user.id)) {
       return i.reply({ content: 'Only players in this match can resign.', flags: MessageFlags.Ephemeral });
     }
+    cancelAiMove(game);
     const resigningColor = i.user.id === game.whiteId ? 'w' : 'b';
     game.status = 'resigned';
     game.winner = resigningColor === 'w' ? 'b' : 'w';
@@ -1861,14 +2258,20 @@ async function handleComponent(i, { config, save }) {
       return i.update(buildDiscordPayload(game));
     }
     game.drawOfferBy = myColor;
+    game.touchActivity();
     game.commentary = `${myColor === 'w' ? game.whiteName : game.blackName} offered a draw.`;
     saveGames(config, save);
     return i.update(buildDiscordPayload(game));
   }
 
+  if (game.aiThinking) {
+    return i.reply({ content: '🤖 Hold on — Bot AI is still thinking!', flags: MessageFlags.Ephemeral });
+  }
+
   if (!isUserAllowed(game, i.user.id)) {
     const waitName = game.turn === 'w' ? game.whiteName : game.blackName;
-    return i.reply({ content: `It's **${waitName}**'s turn right now!`, flags: MessageFlags.Ephemeral });
+    const waitColor = game.turn === 'w' ? 'White' : 'Black';
+    return i.reply({ content: `It's **${waitName} (${waitColor})**'s turn right now!`, flags: MessageFlags.Ephemeral });
   }
 
   if (action === 'hint') {
@@ -1906,7 +2309,7 @@ async function handleComponent(i, { config, save }) {
 
   if (action === 'modal' && i.isModalSubmit()) {
     const text = i.fields.getTextInputValue('moveText');
-    return applyMoveAndReply(i, game, text, { config, save, isModal: true });
+    return applyMoveAndReply(i, game, text, { config, save, isModal: true, onAiDone });
   }
 
   if (action === 'piece' && i.isStringSelectMenu()) {
@@ -1920,12 +2323,16 @@ async function handleComponent(i, { config, save }) {
     const [fromStr, toStr, promo] = String(i.values[0] || '').split(':');
     const from = Number(fromStr);
     const to = Number(toStr);
-    return applyMoveAndReply(i, game, { from, to, promo: promo || undefined }, { config, save });
+    return applyMoveAndReply(i, game, { from, to, promo: promo || undefined }, { config, save, onAiDone });
   }
 }
 
 module.exports = {
   ChessGame,
+  IDLE_TIMEOUT_MS,
+  TIME_CONTROLS,
+  formatClockMs,
+  resolveTimeControl,
   THEMES,
   THEME_ORDER,
   PIECE_UNICODE,
@@ -1934,6 +2341,13 @@ module.exports = {
   pickAiMove,
   chessCommand,
   activeGames,
+  setLinkResolver,
+  findActiveGameForUser,
+  sweepGames,
+  recordChessResult,
+  aiThinkDelayMs,
+  cancelAiMove,
+  scheduleAiMove,
   loadGames,
   saveGames,
   buildDiscordPayload,

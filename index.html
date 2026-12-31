@@ -1698,6 +1698,18 @@
                 <option value="crimson">Crimson</option>
               </select>
             </label>
+            <label class="field" style="margin-top:0;">Time Control
+              <select id="chessTime">
+                <option value="1+0">1+0 Bullet</option>
+                <option value="3+0">3+0 Blitz</option>
+                <option value="3+2">3+2 Blitz</option>
+                <option value="5+0">5+0 Blitz</option>
+                <option value="5+3">5+3 Blitz</option>
+                <option value="10+0" selected>10+0 Rapid</option>
+                <option value="15+10">15+10 Rapid</option>
+                <option value="none">Unlimited</option>
+              </select>
+            </label>
           </div>
         </div>
 
@@ -1705,12 +1717,18 @@
           <div class="chess-board-wrap">
             <div class="chess-bar">
               <strong id="chessTopPlayer">Black</strong>
-              <span class="chess-caps" id="chessTopCaps"></span>
+              <span style="display:flex;align-items:center;gap:8px;">
+                <span class="chess-caps" id="chessTopCaps"></span>
+                <span class="cmd-meta" id="chessTopClock" style="font-family:var(--font-mono);font-weight:700;padding:2px 8px;border-radius:6px;background:rgba(255,255,255,0.06);">10:00</span>
+              </span>
             </div>
             <div class="chess-board theme-slate" id="chessBoard" aria-label="Interactive Chessboard"></div>
             <div class="chess-bar">
               <strong id="chessBottomPlayer">White</strong>
-              <span class="chess-caps" id="chessBottomCaps"></span>
+              <span style="display:flex;align-items:center;gap:8px;">
+                <span class="chess-caps" id="chessBottomCaps"></span>
+                <span class="cmd-meta" id="chessBottomClock" style="font-family:var(--font-mono);font-weight:700;padding:2px 8px;border-radius:6px;background:rgba(255,255,255,0.06);">10:00</span>
+              </span>
             </div>
           </div>
 
@@ -4527,26 +4545,32 @@ function renderChessBoard() {
   }
   boardEl.replaceChildren(...nodes);
 
-  // Player bars & captured pieces
+  // Player bars & captured pieces with explicit color identifiers
   const mat = g.material || {};
   const diff = mat.diff || 0;
-  const wLabel = g.whiteName + (diff > 0 ? ` (+${diff})` : '');
-  const bLabel = g.blackName + (diff < 0 ? ` (+${Math.abs(diff)})` : '');
+  const wLabel = `⬜ ${g.whiteName} (White)` + (diff > 0 ? ` +${diff}` : '');
+  const bLabel = `⬛ ${g.blackName} (Black)` + (diff < 0 ? ` +${Math.abs(diff)}` : '');
   $('chessTopPlayer').textContent = flip ? wLabel : bLabel;
   $('chessTopCaps').textContent = flip ? (mat.whiteCaptured || '') : (mat.blackCaptured || '');
   $('chessBottomPlayer').textContent = flip ? bLabel : wLabel;
   $('chessBottomCaps').textContent = flip ? (mat.blackCaptured || '') : (mat.whiteCaptured || '');
+  updateWebChessClocks();
 
   // Status
   if (g.status === 'active') {
     const turnName = g.turn === 'w' ? g.whiteName : g.blackName;
-    $('chessStatusTitle').textContent = `${turnName} to move` + (g.inCheck ? ' · CHECK!' : '');
+    const turnColor = g.turn === 'w' ? 'White' : 'Black';
+    $('chessStatusTitle').textContent = g.aiThinking
+      ? `🤖 ${turnName} (${turnColor}) is thinking...`
+      : `${turnName} (${turnColor}) to move` + (g.inCheck ? ' · CHECK!' : '');
   } else {
     $('chessStatusTitle').textContent = g.resultText || 'Game over';
   }
+  if (g.aiThinking) scheduleWebChessPoll();
   $('chessCommentary').textContent = g.commentary || '';
   $('chessOpeningLine').textContent = [
     g.mode === 'chess960' ? 'Chess960' : 'Standard',
+    g.timeControl?.label || '10+0 Rapid',
     g.opening ? `Opening: ${g.opening}` : null,
     `Move ${g.fullmove}`,
   ].filter(Boolean).join(' · ');
@@ -4581,7 +4605,7 @@ function renderChessBoard() {
 }
 
 async function handleSquareClick(sq) {
-  if (!chessGame || chessBusy || chessGame.status !== 'active') return;
+  if (!chessGame || chessBusy || chessGame.status !== 'active' || chessGame.aiThinking) return;
   const g = chessGame;
   const targets = chessSelected >= 0 ? (g.legalMoves || []).filter(m => m.from === chessSelected && m.to === sq) : [];
 
@@ -4600,6 +4624,7 @@ async function handleSquareClick(sq) {
         body: JSON.stringify({ id: g.id, from: chessSelected, to: sq, promo: promo || undefined }),
       });
       chessGame = data.game;
+      chessGameFetchedAt = Date.now();
       if (data.aiMemory) state.aiMemory = data.aiMemory;
       if (data.game?.evolutionNotice) toast(data.game.evolutionNotice);
       chessSelected = -1;
@@ -4618,6 +4643,59 @@ async function handleSquareClick(sq) {
   renderChessBoard();
 }
 
+let chessGameFetchedAt = 0;
+let webChessPollTimer = null;
+function scheduleWebChessPoll() {
+  clearTimeout(webChessPollTimer);
+  if (!chessGame || chessGame.status !== 'active' || !chessGame.aiThinking) return;
+  webChessPollTimer = setTimeout(async () => {
+    if (!chessGame) return;
+    try {
+      const data = await api(`/api/chess/web/state?id=${encodeURIComponent(chessGame.id)}`);
+      if (data?.game) {
+        chessGame = data.game;
+        chessGameFetchedAt = Date.now();
+        if (data.aiMemory) state.aiMemory = data.aiMemory;
+        renderChessBoard();
+      }
+    } catch {}
+  }, 450);
+}
+function formatWebClock(ms) {
+  const totalSec = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+function updateWebChessClocks() {
+  const g = chessGame;
+  const topEl = $('chessTopClock');
+  const botEl = $('chessBottomClock');
+  if (!topEl || !botEl) return;
+  if (!g || !(g.timeControl?.baseSec > 0) || !g.clocks) {
+    topEl.textContent = '∞';
+    botEl.textContent = '∞';
+    topEl.style.color = '';
+    botEl.style.color = '';
+    return;
+  }
+  const elapsed = (g.status === 'active' && g.clockStarted && chessGameFetchedAt) ? Math.max(0, Date.now() - chessGameFetchedAt) : 0;
+  const wMs = Math.max(0, (g.clocks.w ?? 0) - (g.turn === 'w' ? elapsed : 0));
+  const bMs = Math.max(0, (g.clocks.b ?? 0) - (g.turn === 'b' ? elapsed : 0));
+  const flip = Boolean(g.flip);
+  const topMs = flip ? wMs : bMs;
+  const botMs = flip ? bMs : wMs;
+  topEl.textContent = formatWebClock(topMs);
+  botEl.textContent = formatWebClock(botMs);
+  const topTurn = g.status === 'active' && g.turn === (flip ? 'w' : 'b');
+  const botTurn = g.status === 'active' && g.turn === (flip ? 'b' : 'w');
+  topEl.style.color = topTurn && topMs <= 30000 ? '#f87171' : (topTurn ? '#fde047' : '');
+  botEl.style.color = botTurn && botMs <= 30000 ? '#f87171' : (botTurn ? '#fde047' : '');
+}
+setInterval(updateWebChessClocks, 250);
+
 async function startNewWebChess() {
   const modeVal = $('chessMode').value;
   try {
@@ -4630,9 +4708,11 @@ async function startNewWebChess() {
         difficulty: $('chessLevel').value,
         color: $('chessColor').value,
         theme: $('chessTheme').value,
+        timeControl: $('chessTime')?.value || '10+0',
       }),
     });
     chessGame = data.game;
+    chessGameFetchedAt = Date.now();
     if (data.aiMemory) state.aiMemory = data.aiMemory;
     chessSelected = -1;
     chessHint = null;
@@ -4690,6 +4770,7 @@ $('chessCopyPublicBtn').onclick = () => copyText(`${location.origin}/play`);
 $('chessMode').onchange = startNewWebChess;
 $('chessLevel').onchange = startNewWebChess;
 $('chessColor').onchange = startNewWebChess;
+if ($('chessTime')) $('chessTime').onchange = startNewWebChess;
 $('chessTheme').onchange = async () => {
   if (!chessGame) { renderChessBoard(); return; }
   try {

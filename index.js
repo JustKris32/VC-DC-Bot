@@ -1187,6 +1187,25 @@ client.once(Events.ClientReady, async () => {
   }
   setInterval(() => client.guilds.cache.forEach(g => tick(g).catch(err => log(err.message, 'error'))), 30_000);
   setInterval(() => client.guilds.cache.forEach(g => checkNewYear(g).catch(err => log(err.message, 'error'))), 10_000);
+  setInterval(() => {
+    try {
+      chess.sweepGames({
+        config,
+        save,
+        onEnd: (g) => syncDiscordGameMessage('chess', g),
+      });
+      boardgames.sweepGames({
+        config,
+        save,
+        onEnd: (g) => syncDiscordGameMessage(g.type, g),
+      });
+      for (const g of webChessGames.values()) {
+        if (g.status === 'active') g.checkTimers();
+      }
+    } catch (err) {
+      log(`Game timer sweep failed: ${err.message}`, 'error');
+    }
+  }, 5_000);
 });
 
 client.on(Events.GuildCreate, g => {
@@ -1236,7 +1255,7 @@ client.on(Events.InteractionCreate, async i => {
     });
   }
   if ((i.isButton() || i.isStringSelectMenu() || i.isModalSubmit()) && String(i.customId || '').startsWith('chess:')) {
-    return chess.handleComponent(i, { config, save }).catch(err => {
+    return chess.handleComponent(i, { config, save, onAiDone: (g) => syncDiscordGameMessage('chess', g) }).catch(err => {
       log(`Chess interaction failed: ${err.message}`, 'error');
     });
   }
@@ -1246,7 +1265,7 @@ client.on(Events.InteractionCreate, async i => {
     });
   }
   if ((i.isButton() || i.isStringSelectMenu()) && String(i.customId || '').startsWith('bg:')) {
-    return boardgames.handleComponent(i, { config, save }).catch(err => {
+    return boardgames.handleComponent(i, { config, save, onAiDone: (g) => syncDiscordGameMessage(g.type, g) }).catch(err => {
       log(`Board game interaction failed: ${err.message}`, 'error');
     });
   }
@@ -1294,12 +1313,12 @@ client.on(Events.InteractionCreate, async i => {
     }
   }
   if (i.commandName === 'chess') {
-    return chess.handleSlash(i, { config, save, trackCommand }).catch(err => {
+    return chess.handleSlash(i, { config, save, trackCommand, onAiDone: (g) => syncDiscordGameMessage('chess', g) }).catch(err => {
       log(`Command /chess failed: ${err.message}`, 'error');
     });
   }
   if (boardgames.commandNames.has(i.commandName)) {
-    return boardgames.handleSlash(i, { config, save, trackCommand }).catch(err => {
+    return boardgames.handleSlash(i, { config, save, trackCommand, onAiDone: (g) => syncDiscordGameMessage(g.type, g) }).catch(err => {
       log(`Command /${i.commandName} failed: ${err.message}`, 'error');
     });
   }
@@ -2292,14 +2311,34 @@ async function syncDiscordGameMessage(type, g) {
   } catch {}
 }
 
+function buildSignedPlayUrl(type, gameId) {
+  const publicBase = getPublicBaseUrl();
+  if (!publicBase || !gameId) return '';
+  const sig = signGame(type, gameId);
+  return `${publicBase}/play?type=${encodeURIComponent(type)}&id=${encodeURIComponent(gameId)}&sig=${encodeURIComponent(sig)}`;
+}
+
+chess.setLinkResolver(buildSignedPlayUrl);
+boardgames.setLinkResolver(buildSignedPlayUrl);
+
 async function handleActivityLaunch(i, type, gameId) {
   const clientId = String(process.env.DISCORD_CLIENT_ID || '').trim();
   const clientSecret = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
-  const publicBase = getPublicBaseUrl();
-  const sig = signGame(type, gameId);
-  const directUrl = publicBase
-    ? `${publicBase}/play?type=${encodeURIComponent(type)}&id=${encodeURIComponent(gameId)}&sig=${encodeURIComponent(sig)}`
-    : '';
+  const directUrl = buildSignedPlayUrl(type, gameId);
+
+  // Always prefer the direct mobile/browser link when a public URL exists:
+  // Discord mobile accepts launchActivity() silently and then shows
+  // "This activity is currently not supported on your OS" with no fallback.
+  if (directUrl) {
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setLabel('Open Board (Mobile / Browser)').setStyle(ButtonStyle.Link).setURL(directUrl).setEmoji('📱'),
+    );
+    return i.reply({
+      content: 'Tap below to open the live fullscreen board in your browser (works on phones & desktop, no password, and moves sync right back to chat!).',
+      components: [row],
+      flags: MessageFlags.Ephemeral,
+    });
+  }
 
   if (clientId && clientSecret && typeof i.launchActivity === 'function') {
     try {
@@ -2310,21 +2349,8 @@ async function handleActivityLaunch(i, type, gameId) {
     }
   }
 
-  if (directUrl) {
-    const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setLabel('Open on Phone / Browser').setStyle(ButtonStyle.Link).setURL(directUrl).setEmoji('📱'),
-    );
-    return i.reply({
-      content: clientId && clientSecret
-        ? 'Your Discord client/phone OS doesn’t support launching this Activity inline — tap below to play fullscreen in your browser (moves still sync right back to chat!).'
-        : 'Open the fullscreen interactive board below — works on phones & desktop, and moves sync right back to this message!',
-      components: [row],
-      flags: MessageFlags.Ephemeral,
-    });
-  }
-
   return i.reply({
-    content: 'Your Discord client/phone OS does not support launching this Activity inline. To enable the mobile/browser fallback link too, set `PUBLIC_URL` on Railway (or `DISCORD_CLIENT_ID` + `DISCORD_CLIENT_SECRET` with Activities enabled).',
+    content: 'Your Discord client/phone OS does not support launching this Activity inline. To enable the mobile/browser link, set `PUBLIC_URL` on Railway (or `DISCORD_CLIENT_ID` + `DISCORD_CLIENT_SECRET` with Activities enabled).',
     flags: MessageFlags.Ephemeral,
   });
 }
@@ -2486,6 +2512,19 @@ async function handle(req, res) {
     if (!auth.ok) return send(res, 403, { error: 'Invalid or expired game link.' });
     const found = findActivityGame(type, id);
     if (!found) return send(res, 404, { error: 'Game not found.' });
+    if (found.type === 'chess' && found.game.status === 'active') {
+      const expired = found.game.checkTimers();
+      if (expired && found.isDiscord) {
+        chess.recordChessResult(config, save, found.game);
+        chess.saveGames(config, save);
+        syncDiscordGameMessage('chess', found.game);
+      }
+    } else if (found.type !== 'chess' && found.game.status === 'active' && boardgames.checkBoardIdle(found.game)) {
+      if (found.isDiscord) {
+        boardgames.saveGames(config, save);
+        syncDiscordGameMessage(found.type, found.game);
+      }
+    }
     return send(res, 200, buildActivityResponse(found.type, found.game));
   }
 
@@ -2499,14 +2538,26 @@ async function handle(req, res) {
     if (sub === 'new') {
       const type = ACTIVITY_GAMES.has(body.type) ? body.type : 'chess';
       const difficulty = ['easy', 'medium', 'hard'].includes(body.difficulty) ? body.difficulty : 'medium';
+      const timeKey = typeof body.timeControl === 'string' ? body.timeControl : '10+0';
       const channelId = String(body.channelId || '').trim().slice(0, 32) || null;
       const guildId = String(body.guildId || '').trim().slice(0, 32) || null;
       const playerName = user?.name || 'You';
       const playerId = user?.id || 'player';
 
       if (type === 'chess') {
+        if (user) {
+          chess.sweepGames({ config, save, onEnd: (g) => syncDiscordGameMessage('chess', g) });
+          const existing = chess.findActiveGameForUser(user.id);
+          if (existing) {
+            return send(res, 409, {
+              error: `You already have an active chess match (ID: ${existing.id}). Finish or resign it first!`,
+              activeGame: { type: 'chess', id: existing.id, sig: signGame('chess', existing.id) },
+            });
+          }
+        }
         const g = new chess.ChessGame();
         g.reset('standard');
+        g.setTimeControl(timeKey);
         g.theme = 'emerald';
         g.aiLevel = difficulty;
         g.aiColor = 'b';
@@ -2531,6 +2582,16 @@ async function handle(req, res) {
         return send(res, 200, buildActivityResponse('chess', g));
       }
 
+      if (user) {
+        boardgames.sweepGames({ config, save, onEnd: (g) => syncDiscordGameMessage(g.type, g) });
+        const existing = boardgames.findActiveGameForUser(user.id);
+        if (existing) {
+          return send(res, 409, {
+            error: `You already have an active ${existing.type} match (ID: ${existing.id}). Finish or resign it first!`,
+            activeGame: { type: existing.type, id: existing.id, sig: signGame(existing.type, existing.id) },
+          });
+        }
+      }
       const g = boardgames.createGame(type, {
         p1Id: playerId,
         p1Name: playerName,
@@ -2567,22 +2628,35 @@ async function handle(req, res) {
       if (g.status !== 'active') return send(res, 400, { error: 'Game is already over.' });
       const mv = body.move || {};
       if (found.type === 'chess') {
+        const expired = g.checkTimers();
+        if (expired) {
+          if (found.isDiscord) {
+            chess.recordChessResult(config, save, g);
+            chess.saveGames(config, save);
+            syncDiscordGameMessage('chess', g);
+          }
+          return send(res, 200, buildActivityResponse('chess', g));
+        }
         if (user && !g.aiColor) {
           const expectedId = g.turn === 'w' ? g.whiteId : g.blackId;
           if (expectedId && expectedId !== 'player' && expectedId !== user.id) {
             return send(res, 403, { error: `It's ${g.turn === 'w' ? g.whiteName : g.blackName}'s turn!` });
           }
         }
+        if (g.aiThinking) return send(res, 409, { error: 'Bot AI is still thinking!' });
         const mvInput = (typeof mv.from === 'number' && typeof mv.to === 'number')
           ? { from: mv.from, to: mv.to, promo: mv.promo || undefined }
           : String(mv.uci || mv || '').trim();
         const resMove = g.move(mvInput);
-        if (resMove.error) return send(res, 400, { error: resMove.error });
+        if (resMove.error) return send(res, resMove.expired ? 200 : 400, resMove.expired ? buildActivityResponse('chess', g) : { error: resMove.error });
         if (g.status === 'active' && g.aiColor && g.turn === g.aiColor) {
-          const aiMove = chess.pickAiMove(g, g.aiLevel, config);
-          if (aiMove) g.move(aiMove);
-        }
-        if (g.status !== 'active' && g.aiColor && !g.aiRecorded) {
+          chess.scheduleAiMove(g, {
+            config,
+            save,
+            isDiscord: found.isDiscord,
+            onComplete: found.isDiscord ? (done) => syncDiscordGameMessage('chess', done) : undefined,
+          });
+        } else if (g.status !== 'active' && g.aiColor && !g.aiRecorded) {
           g.aiRecorded = true;
           const outcome = g.winner === 'draw' || !g.winner ? 'draw' : (g.winner === g.aiColor ? 'win' : 'loss');
           const ev = aiMemory.recordOutcome(config, save, 'chess', outcome, g.aiTrace || []);
@@ -2598,6 +2672,7 @@ async function handle(req, res) {
         return send(res, 200, buildActivityResponse('chess', g));
       }
 
+      if (g.aiThinking) return send(res, 409, { error: 'Bot AI is still thinking!' });
       if (user && !g.aiSide) {
         const expectedId = g.turn === 1 ? g.p1Id : g.p2Id;
         if (expectedId && expectedId !== 'player' && expectedId !== 'p1' && expectedId !== 'p2' && expectedId !== user.id) {
@@ -2610,8 +2685,14 @@ async function handle(req, res) {
       else if (g.type === 'othello') resMove = boardgames.otMove(g, mv.sq);
       else resMove = boardgames.tttMove(g, mv.index);
       if (resMove.error) return send(res, 400, { error: resMove.error });
-      boardgames.applyAiTurnIfNeeded(g, config);
-      if (g.status !== 'active' && g.aiSide && !g.aiRecorded) {
+      if (g.status === 'active' && g.aiSide && g.turn === g.aiSide) {
+        boardgames.scheduleAiMove(g, {
+          config,
+          save,
+          isDiscord: found.isDiscord,
+          onComplete: found.isDiscord ? (done) => syncDiscordGameMessage(done.type, done) : undefined,
+        });
+      } else if (g.status !== 'active' && g.aiSide && !g.aiRecorded) {
         g.aiRecorded = true;
         const outcome = g.winner === 0 ? 'draw' : (g.winner === g.aiSide ? 'win' : 'loss');
         const ev = aiMemory.recordOutcome(config, save, g.type, outcome, g.aiTrace || []);
@@ -2640,6 +2721,7 @@ async function handle(req, res) {
         const isChessPvpParticipant = !user || g.aiColor || !g.whiteId || !g.blackId || g.whiteId === 'player' || g.blackId === 'player' || user.id === g.whiteId || user.id === g.blackId;
         if (action === 'undo') {
           if (!g.aiColor) return send(res, 400, { error: 'Undo is only available against the Bot AI.' });
+          chess.cancelAiMove(g);
           const humanColor = g.aiColor === 'w' ? 'b' : 'w';
           g.undo(g.turn === humanColor ? 2 : 1);
         } else if (action === 'draw') {
@@ -2647,6 +2729,7 @@ async function handle(req, res) {
           if (g.status !== 'active') return send(res, 400, { error: 'Game is already over.' });
           const myColor = user?.id === g.blackId ? 'b' : (user?.id === g.whiteId ? 'w' : g.turn);
           if (g.drawOfferBy && g.drawOfferBy !== myColor) {
+            chess.cancelAiMove(g);
             g.status = 'draw';
             g.winner = 'draw';
             g.resultText = 'Draw by mutual agreement.';
@@ -2657,6 +2740,7 @@ async function handle(req, res) {
           }
         } else if (action === 'resign') {
           if (!isChessPvpParticipant) return send(res, 403, { error: 'Only players in this match can resign.' });
+          chess.cancelAiMove(g);
           if (g.status === 'active') {
             const resignColor = g.aiColor
               ? (g.aiColor === 'w' ? 'b' : 'w')
@@ -2668,8 +2752,11 @@ async function handle(req, res) {
           }
         } else if (action === 'rematch') {
           if (!isChessPvpParticipant) return send(res, 403, { error: 'Only players in this match can start a rematch.' });
+          chess.cancelAiMove(g);
           const oldW = g.whiteId, oldWN = g.whiteName, oldB = g.blackId, oldBN = g.blackName;
+          const oldTc = g.timeControlKey || '10+0';
           g.reset(g.mode);
+          g.setTimeControl(oldTc);
           g.whiteId = oldB; g.whiteName = oldBN;
           g.blackId = oldW; g.blackName = oldWN;
           if (g.aiColor) {
@@ -2679,8 +2766,12 @@ async function handle(req, res) {
             g.aiWarning = aiMemory.getWarningLine(config, 'chess', g.aiLevel);
             g.evolutionNotice = '';
             if (g.aiColor === 'w') {
-              const aiMove = chess.pickAiMove(g, g.aiLevel, config);
-              if (aiMove) g.move(aiMove);
+              chess.scheduleAiMove(g, {
+                config,
+                save,
+                isDiscord: found.isDiscord,
+                onComplete: found.isDiscord ? (done) => syncDiscordGameMessage('chess', done) : undefined,
+              });
             }
           }
           g.flip = g.aiColor === 'w';
@@ -2697,9 +2788,11 @@ async function handle(req, res) {
       const isBgPvpParticipant = !user || g.aiSide || !g.p1Id || !g.p2Id || g.p1Id === 'player' || g.p1Id === 'p1' || g.p2Id === 'p2' || user.id === g.p1Id || user.id === g.p2Id;
       if (action === 'undo') {
         if (!isBgPvpParticipant) return send(res, 403, { error: 'Only players in this match can undo moves.' });
+        boardgames.cancelAiMove(g);
         boardgames.undoGame(g, g.aiSide ? 2 : 1);
       } else if (action === 'resign') {
         if (!isBgPvpParticipant) return send(res, 403, { error: 'Only players in this match can resign.' });
+        boardgames.cancelAiMove(g);
         if (g.status === 'active') {
           const loser = g.aiSide ? (g.aiSide === 1 ? 2 : 1) : (user?.id === g.p2Id ? 2 : (user?.id === g.p1Id ? 1 : g.turn));
           g.status = 'resigned';
@@ -2709,6 +2802,7 @@ async function handle(req, res) {
         }
       } else if (action === 'rematch') {
         if (!isBgPvpParticipant) return send(res, 403, { error: 'Only players in this match can start a rematch.' });
+        boardgames.cancelAiMove(g);
         const next = boardgames.createGame(g.type, {
           p1Id: g.p2Id === 'ai' ? g.p1Id : g.p2Id,
           p1Name: g.p2Id === 'ai' ? g.p1Name : g.p2Name,
@@ -2814,6 +2908,12 @@ async function handle(req, res) {
       downloadUrl: info.isLottie ? null : `/api/sticker/png?id=${encodeURIComponent(info.id)}&name=${encodeURIComponent(fun.safeFilename(info.name))}`,
       saved: (config.savedStickers || []).some(s => s.id === info.id),
     });
+  }
+  if (req.method === 'GET' && p === '/api/chess/web/state') {
+    const g = webChessGames.get(String(url.searchParams.get('id') || ''));
+    if (!g) return send(res, 404, { error: 'Game session not found.' });
+    if (g.status === 'active') g.checkTimers();
+    return send(res, 200, { game: { ...g.clientState(), aiWarning: g.aiWarning || '', evolutionNotice: g.evolutionNotice || '' }, aiMemory: aiMemory.summary(config) });
   }
   if (req.method === 'GET' && p === '/api/chess/state') {
     const games = [...chess.activeGames.values()]
@@ -2976,11 +3076,13 @@ async function handle(req, res) {
       const difficulty = ['easy', 'medium', 'hard'].includes(body.difficulty) ? body.difficulty : 'medium';
       const colorOpt = ['w', 'b', 'random'].includes(body.color) ? body.color : 'w';
       const theme = chess.THEMES[body.theme] ? body.theme : 'slate';
+      const timeKey = typeof body.timeControl === 'string' ? body.timeControl : '10+0';
       const vsSelf = body.mode === 'pass' || Boolean(body.passAndPlay);
       const userPlaysWhite = colorOpt === 'random' ? Math.random() < 0.5 : colorOpt === 'w';
 
       const g = new chess.ChessGame();
       g.reset(mode);
+      g.setTimeControl(timeKey);
       g.theme = theme;
       g.aiLevel = difficulty;
       if (vsSelf) {
@@ -2999,8 +3101,7 @@ async function handle(req, res) {
         g.aiWarning = aiMemory.getWarningLine(config, 'chess', g.aiLevel);
         g.evolutionNotice = '';
         if (g.aiColor === 'w') {
-          const aiMove = chess.pickAiMove(g, g.aiLevel, config);
-          if (aiMove) g.move(aiMove);
+          chess.scheduleAiMove(g, { config, save, isDiscord: false });
         }
       }
       webChessGames.set(g.id, g);
@@ -3012,16 +3113,19 @@ async function handle(req, res) {
     if (!g) return send(res, 404, { error: 'Game session not found. Start a new game.' });
 
     if (action === 'move') {
+      if (g.aiThinking) return send(res, 409, { error: 'Bot AI is still thinking!' });
+      const expired = g.checkTimers();
+      if (expired) {
+        return send(res, 200, { game: { ...g.clientState(), aiWarning: g.aiWarning || '', evolutionNotice: g.evolutionNotice || '' }, aiMemory: aiMemory.summary(config) });
+      }
       const mvInput = (typeof body.from === 'number' && typeof body.to === 'number')
         ? { from: body.from, to: body.to, promo: body.promo || undefined }
         : String(body.move || '').trim();
       const resMove = g.move(mvInput);
-      if (resMove.error) return send(res, 400, { error: resMove.error });
+      if (resMove.error) return send(res, resMove.expired ? 200 : 400, resMove.expired ? { game: g.clientState() } : { error: resMove.error });
       if (g.status === 'active' && g.aiColor && g.turn === g.aiColor) {
-        const aiMove = chess.pickAiMove(g, g.aiLevel, config);
-        if (aiMove) g.move(aiMove);
-      }
-      if (g.status !== 'active' && g.aiColor && !g.aiRecorded) {
+        chess.scheduleAiMove(g, { config, save, isDiscord: false });
+      } else if (g.status !== 'active' && g.aiColor && !g.aiRecorded) {
         g.aiRecorded = true;
         const outcome = g.winner === 'draw' || !g.winner ? 'draw' : (g.winner === g.aiColor ? 'win' : 'loss');
         const ev = aiMemory.recordOutcome(config, save, 'chess', outcome, g.aiTrace || []);
@@ -3033,6 +3137,7 @@ async function handle(req, res) {
       return send(res, 200, { game: { ...g.clientState(), aiWarning: g.aiWarning || '', evolutionNotice: g.evolutionNotice || '' }, aiMemory: aiMemory.summary(config) });
     }
     if (action === 'undo') {
+      chess.cancelAiMove(g);
       const plies = g.aiColor ? (g.turn === (g.aiColor === 'w' ? 'b' : 'w') ? 2 : 1) : 1;
       g.undo(plies);
       return send(res, 200, { game: g.clientState() });
@@ -3052,6 +3157,7 @@ async function handle(req, res) {
       return send(res, 200, { game: g.clientState() });
     }
     if (action === 'resign') {
+      chess.cancelAiMove(g);
       if (g.status === 'active') {
         const loserColor = g.aiColor ? (g.aiColor === 'w' ? 'b' : 'w') : g.turn;
         g.status = 'resigned';
