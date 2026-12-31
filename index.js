@@ -100,17 +100,29 @@ function getZonedParts(date = new Date(), tz = TIMEZONE) {
       day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
+      second: '2-digit',
       hour12: false,
     }).formatToParts(date).map(p => [p.type, p.value])
   );
   const hour = parts.hour === '24' ? '00' : String(parts.hour).padStart(2, '0');
+  const secNum = Number(parts.second);
   return {
     year: Number(parts.year),
     month: String(parts.month).padStart(2, '0'),
     day: String(parts.day).padStart(2, '0'),
     hour,
     minute: Number(parts.minute),
+    second: secNum >= 60 ? 0 : secNum,
   };
+}
+
+function msUntilNextMidnight(date = new Date(), tz = TIMEZONE) {
+  const zp = getZonedParts(date, tz);
+  const nowSecMs = Math.floor(date.getTime() / 1000) * 1000;
+  const wallAsUtcMs = Date.UTC(zp.year, Number(zp.month) - 1, Number(zp.day), Number(zp.hour), zp.minute, zp.second);
+  const offsetMs = wallAsUtcMs - nowSecMs;
+  const nextMidnightWallMs = Date.UTC(zp.year, Number(zp.month) - 1, Number(zp.day) + 1, 0, 0, 0);
+  return (nextMidnightWallMs - offsetMs) - date.getTime();
 }
 
 function findGeneralChannel(guild, preferredId = '') {
@@ -150,8 +162,26 @@ const NEW_YEAR_MILESTONES = [
   { key: 'm20', kind: 'minute', value: 20, hour: 23, minuteStart: 40, minuteEnd: 42, label: '20 minutes left', atLabel: '23:40' },
   { key: 'm10', kind: 'minute', value: 10, hour: 23, minuteStart: 50, minuteEnd: 52, label: '10 minutes left', atLabel: '23:50' },
   { key: 'm5', kind: 'minute', value: 5, hour: 23, minuteStart: 55, minuteEnd: 57, label: '5 minutes left', atLabel: '23:55' },
-  { key: 'm1', kind: 'minute', value: 1, hour: 23, minuteStart: 59, minuteEnd: 59, label: '1 minute left', atLabel: '23:59' },
 ];
+
+const NEW_YEAR_FINAL_SECONDS = [
+  { key: 's60', kind: 'second', value: 60, ping: true, plain: false, label: '60 seconds left', atLabel: '23:59:00' },
+  { key: 's50', kind: 'second', value: 50, ping: true, plain: false, label: '50 seconds left', atLabel: '23:59:10' },
+  { key: 's40', kind: 'second', value: 40, ping: true, plain: false, label: '40 seconds left', atLabel: '23:59:20' },
+  { key: 's30', kind: 'second', value: 30, ping: true, plain: false, label: '30 seconds left', atLabel: '23:59:30' },
+  { key: 's20', kind: 'second', value: 20, ping: true, plain: false, label: '20 seconds left', atLabel: '23:59:40' },
+  ...Array.from({ length: 11 }, (_, idx) => {
+    const value = 10 - idx;
+    const atLabel = value === 0 ? '00:00:00' : `23:59:${String(60 - value).padStart(2, '0')}`;
+    return { key: `s${value}`, kind: 'second', value, ping: false, plain: true, label: String(value), atLabel };
+  }),
+];
+
+function findNewYearMilestone(key) {
+  return NEW_YEAR_MILESTONES.find(m => m.key === key)
+    || NEW_YEAR_FINAL_SECONDS.find(m => m.key === key)
+    || null;
+}
 
 function getNewYearCountdownMilestone(zp = getZonedParts()) {
   if (zp.month !== '12' || zp.day !== '31') return null;
@@ -170,6 +200,9 @@ function getNextNewYearCountdown(zp = getZonedParts(), sentKeys = []) {
       return msMins >= nowMins - (ms.minuteEnd - ms.minuteStart);
     });
     if (next) return { key: next.key, label: next.label, atLabel: next.atLabel, dateLabel: 'Dec 31' };
+    const secsLeft = (23 - Number(zp.hour)) * 3600 + (59 - Number(zp.minute)) * 60 + (60 - Number(zp.second || 0));
+    const nextSec = NEW_YEAR_FINAL_SECONDS.find(ms => !sent.has(ms.key) && ms.value <= secsLeft + 2);
+    if (nextSec) return { key: nextSec.key, label: nextSec.plain ? `${nextSec.value} (plain)` : nextSec.label, atLabel: nextSec.atLabel, dateLabel: nextSec.value === 0 ? 'Jan 1' : 'Dec 31' };
     return { key: 'midnight', label: 'Happy New Year letter', atLabel: '00:00', dateLabel: 'Jan 1' };
   }
   if (zp.month === '01' && zp.day === '01' && zp.hour === '00' && zp.minute <= 10) {
@@ -180,10 +213,17 @@ function getNextNewYearCountdown(zp = getZonedParts(), sentKeys = []) {
 }
 
 function buildNewYearCountdownPayload(milestone, year, guild, options = {}) {
-  const ms = typeof milestone === 'string'
-    ? NEW_YEAR_MILESTONES.find(m => m.key === milestone)
-    : milestone;
+  const ms = typeof milestone === 'string' ? findNewYearMilestone(milestone) : milestone;
   if (!ms) return null;
+
+  // Final 10 → 0 seconds: pure plain text number, zero @everyone, zero embed
+  if (ms.plain) {
+    return {
+      content: String(ms.value),
+      allowedMentions: { parse: [] },
+    };
+  }
+
   const targetYear = Number(year) || getNextNewYearYear();
   const prevYear = targetYear - 1;
   const ping = options.ping !== false;
@@ -206,31 +246,45 @@ function buildNewYearCountdownPayload(milestone, year, guild, options = {}) {
       description = `The countdown to **${targetYear}** is on! Hang out and get ready to celebrate together. 🎆`;
       color = 0xfbbf24;
     }
-  } else if (ms.value === 30) {
-    content = `${prefix}🔥 **30 minutes left** till New Year's **${targetYear}**!`;
-    title = `🔥 30 Minutes Left Until ${targetYear}!`;
-    description = `Half an hour to go! Next alert at **20 minutes left**. 🥂`;
-    color = 0xfb923c;
-  } else if (ms.value === 20) {
-    content = `${prefix}🔥 **20 minutes left** till New Year's **${targetYear}**!`;
-    title = `🔥 20 Minutes Left Until ${targetYear}!`;
-    description = `Twenty minutes left — grab your snacks and drinks! Next alert at **10 minutes left**. 🎉`;
-    color = 0xf97316;
-  } else if (ms.value === 10) {
-    content = `${prefix}🎊 **10 minutes left** till New Year's **${targetYear}**!`;
-    title = `🎊 10 Minutes Left Until ${targetYear}!`;
-    description = `Ten minutes to go! Hop into voice chat if you want to count down together! Next alert at **5 minutes left**. 🎆`;
-    color = 0xf97316;
-  } else if (ms.value === 5) {
-    content = `${prefix}✨ **5 minutes left** till New Year's **${targetYear}**! Almost midnight!`;
-    title = `✨ 5 Minutes Left Until ${targetYear}!`;
-    description = `FIVE minutes left in **${prevYear}**! Get ready for the final minute! 🥂✨`;
-    color = 0xef4444;
-  } else {
-    content = `${prefix}🚨 **1 minute left** till New Year's **${targetYear}**! Get ready!! 🎆`;
-    title = `🚨 1 MINUTE LEFT UNTIL ${targetYear}!`;
-    description = `Final seconds of **${prevYear}**! Happy New Year **${targetYear}** in just a moment! 🥂🎇`;
-    color = 0xef4444;
+  } else if (ms.kind === 'minute') {
+    if (ms.value === 30) {
+      content = `${prefix}🔥 **30 minutes left** till New Year's **${targetYear}**!`;
+      title = `🔥 30 Minutes Left Until ${targetYear}!`;
+      description = `Half an hour to go! Next alert at **20 minutes left**. 🥂`;
+      color = 0xfb923c;
+    } else if (ms.value === 20) {
+      content = `${prefix}🔥 **20 minutes left** till New Year's **${targetYear}**!`;
+      title = `🔥 20 Minutes Left Until ${targetYear}!`;
+      description = `Twenty minutes left — grab your snacks and drinks! Next alert at **10 minutes left**. 🎉`;
+      color = 0xf97316;
+    } else if (ms.value === 10) {
+      content = `${prefix}🎊 **10 minutes left** till New Year's **${targetYear}**!`;
+      title = `🎊 10 Minutes Left Until ${targetYear}!`;
+      description = `Ten minutes to go! Hop into voice chat if you want to count down together! Next alert at **5 minutes left**. 🎆`;
+      color = 0xf97316;
+    } else {
+      content = `${prefix}✨ **5 minutes left** till New Year's **${targetYear}**! Almost midnight!`;
+      title = `✨ 5 Minutes Left Until ${targetYear}!`;
+      description = `FIVE minutes left in **${prevYear}**! Get ready for **60 seconds left**! 🥂✨`;
+      color = 0xef4444;
+    }
+  } else if (ms.kind === 'second') {
+    if (ms.value === 60) {
+      content = `${prefix}🚨 **60 seconds left** till New Year's **${targetYear}**!`;
+      title = `🚨 60 Seconds Left Until ${targetYear}!`;
+      description = `One final minute! Counting down **50, 40, 30, 20**, then **10 → 0**! 🎆`;
+      color = 0xef4444;
+    } else if (ms.value === 20) {
+      content = `${prefix}🔥 **20 seconds left** till New Year's **${targetYear}**!`;
+      title = `🔥 20 Seconds Left Until ${targetYear}!`;
+      description = `Final countdown **10 → 0** starts in ten seconds! 🥂🎇`;
+      color = 0xef4444;
+    } else {
+      content = `${prefix}⏱️ **${ms.value} seconds left** till New Year's **${targetYear}**!`;
+      title = `⏱️ ${ms.value} Seconds Left Until ${targetYear}!`;
+      description = `Almost time for **${targetYear}**! Get ready!! 🎆`;
+      color = 0xef4444;
+    }
   }
 
   const emb = new EmbedBuilder()
@@ -475,7 +529,12 @@ const commands = [
           { name: '20 minutes left', value: 'm20' },
           { name: '10 minutes left', value: 'm10' },
           { name: '5 minutes left', value: 'm5' },
-          { name: '1 minute left', value: 'm1' },
+          { name: '60 seconds left', value: 's60' },
+          { name: '50 seconds left', value: 's50' },
+          { name: '40 seconds left', value: 's40' },
+          { name: '30 seconds left', value: 's30' },
+          { name: '20 seconds left', value: 's20' },
+          { name: '10 (plain number)', value: 's10' },
         ))
       .addBooleanOption(o => o.setName('send').setDescription('Actually post it to the channel (pings @everyone). Leave off to preview privately.'))
       .addChannelOption(o => o.setName('channel').setDescription('Target channel (defaults to #general)').addChannelTypes(ChannelType.GuildText)))
@@ -770,9 +829,12 @@ function update(guild, changes) {
     if (changes[key] && !/^([01]\d|2[0-3]):[0-5]\d$/.test(changes[key])) return 'Use 24-hour HH:MM, like 08:00.';
     next[key] = changes[key] || null;
   }
+  if (changes.reminderEnabled !== undefined) {
+    next.reminderEnabled = changes.reminderEnabled === true || changes.reminderEnabled === 'on' || changes.reminderEnabled === 'true';
+  }
   const merged = { ...s, ...next };
   if (merged.joinAt && merged.joinAt === merged.leaveAt) return 'Join and leave times must differ.';
-  if (merged.reminder !== s.reminder || merged.every !== s.every) next.lastHour = slot(merged);
+  if (merged.reminder !== s.reminder || merged.every !== s.every || (merged.reminderEnabled !== false && s.reminderEnabled === false)) next.lastHour = slot(merged);
   Object.assign(s, next);
   save();
   return null;
@@ -792,7 +854,7 @@ async function tick(guild) {
   }
 
   const hour = slot(s);
-  if (s.reminder && s.lastHour !== hour) {
+  if (s.reminder && s.reminderEnabled !== false && s.lastHour !== hour) {
     s.lastHour = hour;
     save();
     await post(guild, s.reminder, reminderMessage(s));
@@ -816,12 +878,101 @@ async function tick(guild) {
   }
 }
 
+const newYearFinalRunning = new Set(); // guildId currently running precision final 60s -> 0 -> letter sequence
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function runFinalNewYearSequence(guild, targetYear, midnightMs) {
+  if (newYearFinalRunning.has(guild.id)) return;
+  newYearFinalRunning.add(guild.id);
+  try {
+    const sInit = settings(guild.id);
+    if (sInit.newYearSentYear !== targetYear || !Array.isArray(sInit.newYearSentKeys)) {
+      sInit.newYearSentYear = targetYear;
+      sInit.newYearSentKeys = [];
+      save();
+    }
+
+    for (const ms of NEW_YEAR_FINAL_SECONDS) {
+      const s = settings(guild.id);
+      if (s.newYearCountdownEnabled === false) break;
+      if (s.newYearSentKeys.includes(ms.key)) continue;
+
+      const targetAt = midnightMs - ms.value * 1000;
+      const maxLate = ms.plain ? 1500 : 4000;
+      if (Date.now() - targetAt > maxLate) continue;
+
+      const wait = targetAt - Date.now();
+      if (wait > 0) await sleep(wait);
+
+      // Re-check setting after waiting
+      const sNow = settings(guild.id);
+      if (sNow.newYearCountdownEnabled === false) break;
+      if (sNow.newYearSentKeys.includes(ms.key)) continue;
+
+      const target = findGeneralChannel(guild, sNow.newYearChannel);
+      if (!target) continue;
+
+      sNow.newYearSentKeys.push(ms.key);
+      save();
+      const payload = buildNewYearCountdownPayload(ms, targetYear, guild, { ping: ms.ping });
+      const ok = await post(guild, target.id, payload);
+      if (ok) {
+        if (!ms.plain) {
+          recordHistory(guild.id, target.name, `[New Year ${targetYear} Countdown: ${ms.label}]`, 'newyear');
+          log(`Sent New Year ${targetYear} countdown (${ms.label}) to #${target.name} in ${guild.name}`, 'schedule');
+        }
+      } else {
+        sNow.newYearSentKeys = sNow.newYearSentKeys.filter(k => k !== ms.key);
+        save();
+        log(`Failed to send New Year ${targetYear} countdown (${ms.label}) in ${guild.name}`, 'error');
+      }
+    }
+
+    // Wait strictly until midnight (plus a short beat after "0") before sending the Happy New Year letter
+    const waitMid = midnightMs + 250 - Date.now();
+    if (waitMid > 0) await sleep(waitMid);
+
+    const sFinal = settings(guild.id);
+    if (sFinal.newYearEnabled !== false && sFinal.lastNewYearSent !== targetYear) {
+      const target = findGeneralChannel(guild, sFinal.newYearChannel);
+      if (target) {
+        sFinal.lastNewYearSent = targetYear;
+        save();
+        const payload = buildNewYearPayload(targetYear, guild, sFinal.newYearText, { ping: true });
+        const ok = await post(guild, target.id, payload);
+        if (ok) {
+          recordHistory(guild.id, target.name, `[Happy New Year ${targetYear} Letter]`, 'newyear');
+          log(`Sent Happy New Year ${targetYear} letter to #${target.name} in ${guild.name}`, 'schedule');
+        } else {
+          sFinal.lastNewYearSent = null;
+          save();
+          log(`Failed to send Happy New Year ${targetYear} letter in ${guild.name}`, 'error');
+        }
+      }
+    }
+  } finally {
+    newYearFinalRunning.delete(guild.id);
+  }
+}
+
 async function checkNewYear(guild) {
+  if (newYearFinalRunning.has(guild.id)) return;
   const s = settings(guild.id);
-  const zp = getZonedParts();
+  const now = new Date();
+  const zp = getZonedParts(now);
   const targetYear = getNextNewYearYear();
 
-  // Hourly (12h -> 1h) and minute (30, 20, 10, 5, 1 min) @everyone countdown on Dec 31
+  // Precision final-minute scheduler on Dec 31 (60s, 50s, 40s, 30s, 20s @everyone -> plain 10..0 -> letter)
+  if (zp.month === '12' && zp.day === '31' && (s.newYearCountdownEnabled !== false || s.newYearEnabled !== false)) {
+    const msLeft = msUntilNextMidnight(now, TIMEZONE);
+    if (msLeft > 0 && msLeft <= 70_000) {
+      runFinalNewYearSequence(guild, targetYear, now.getTime() + msLeft)
+        .catch(err => log(`New Year final sequence error in ${guild.name}: ${err.message}`, 'error'));
+      return;
+    }
+  }
+
+  // Hourly (12h -> 1h) and minute (30, 20, 10, 5 min) @everyone countdown on Dec 31
   if (s.newYearCountdownEnabled !== false) {
     const ms = getNewYearCountdownMilestone(zp);
     if (ms) {
@@ -849,7 +1000,7 @@ async function checkNewYear(guild) {
     }
   }
 
-  // Automatic Happy New Year letter at 00:00 on January 1st in TIMEZONE (window 00:00–00:10 prevents missing due to restarts)
+  // Fallback Happy New Year letter window (00:00–00:10 Jan 1) in case the bot restarted right at midnight
   if (s.newYearEnabled !== false && zp.month === '01' && zp.day === '01' && zp.hour === '00' && zp.minute <= 10 && s.lastNewYearSent !== zp.year) {
     const target = findGeneralChannel(guild, s.newYearChannel);
     if (target) {
@@ -1051,7 +1202,7 @@ client.on(Events.InteractionCreate, async i => {
     return i.editReply([
       start ? `In <#${s.channel}> for ${duration(Date.now() - start)}` : 'Not in voice',
       `Alerts: ${s.alerts ? `<#${s.alerts}>` : 'off'}`,
-      `Reminder: ${s.reminder ? `<#${s.reminder}>` : 'off'}`,
+      `Reminder: ${s.reminder ? `<#${s.reminder}>${s.reminderEnabled === false ? ' (paused)' : ''}` : 'off'}`,
       `Schedule (${TIMEZONE}): join ${s.joinAt || 'none'}, leave ${s.leaveAt || 'none'}`,
       `Commands run: ${config.stats.totalCommands || 0}`,
     ].join('\n'));
@@ -1132,8 +1283,8 @@ client.on(Events.InteractionCreate, async i => {
       const cdProgress = sentKeys.length ? `Sent alerts (${sentKeys.length}): \`${sentKeys.join(', ')}\`` : 'No countdown alerts sent yet';
       return i.editReply([
         `🎆 **New Year ${targetYear} Automation**`,
-        `Midnight letter: **${enabled ? 'ON' : 'OFF'}** · Countdown (@everyone): **${cdEnabled ? 'ON' : 'OFF'}**`,
-        `Schedule: Hourly **12h → 1h**, then **30, 20, 10, 5, 1 min**, then **midnight letter** (${TIMEZONE})`,
+        `Midnight letter: **${enabled ? 'ON' : 'OFF'}** · Countdown: **${cdEnabled ? 'ON' : 'OFF'}**`,
+        `Schedule: **12h → 1h** · **30, 20, 10, 5 min** · **60, 50, 40, 30, 20s** (@everyone) → plain **10 → 0** → **midnight letter** (${TIMEZONE})`,
         `Target channel: ${ch ? `<#${ch.id}>` : 'No writable #general channel found'}`,
         `Next up: **${next.label}** (${next.dateLabel} at **${next.atLabel}**)`,
         `${cdProgress} · ${sentFor}`,
@@ -1820,6 +1971,7 @@ const status = () => {
           alerts: s.alerts || '',
           inbox: s.inbox || '',
           reminder: s.reminder || '',
+          reminderEnabled: s.reminderEnabled !== false,
           reminderText: s.reminderText || DEFAULT_REMINDER,
           every: s.every || 1,
           joinAt: s.joinAt || '',
